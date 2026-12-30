@@ -588,7 +588,7 @@ object ScientificEvaluator {
             description = description,
             essential = essential,
             exactness = value.provenance.exactness,
-            approxReason = value.provenance.reason,
+            approxReason = value.provenance.reasons.firstOrNull(),
             internalType = internalType,
             workingPrecision = if (isApprox) budget.decimalPrecision + INTERNAL_GUARD_DIGITS else null,
             guardDigits = if (isApprox) INTERNAL_GUARD_DIGITS else null,
