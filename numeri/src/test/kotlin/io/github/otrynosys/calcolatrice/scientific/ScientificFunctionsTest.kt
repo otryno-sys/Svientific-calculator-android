@@ -275,4 +275,59 @@ class ScientificFunctionsTest {
             io.github.otrynosys.calcolatrice.number.ExactResultFormatter.format(tinySci, io.github.otrynosys.calcolatrice.number.DisplayMode.DEC, approxSignificantDigits = 34),
         )
     }
+
+    @Test
+    fun `casi limite formatter -0_0, 0, soglie piana-scientifica e residui vicino a +-10^100`() {
+        val budget = ComputationBudget()
+        val fmt = io.github.otrynosys.calcolatrice.number.ExactResultFormatter
+        val dec = io.github.otrynosys.calcolatrice.number.DisplayMode.DEC
+
+        // Zero esatto e -0.0 / 0.0 approssimati
+        assertEquals("0", fmt.format(ExactInteger.ZERO, dec))
+        val negZero = (ApproxDecimal.of(BigDecimal("-0.0"), budget) as MathResult.Success).value
+        val posZero = (ApproxDecimal.of(BigDecimal("0.000"), budget) as MathResult.Success).value
+        assertEquals("≈0", fmt.format(negZero, dec, approxSignificantDigits = 10))
+        assertEquals("≈0", fmt.format(negZero, dec, approxSignificantDigits = 34))
+        assertEquals("≈0", fmt.format(posZero, dec, approxSignificantDigits = 10))
+
+        // Soglia superiore exp = 11 (piana) vs exp = 12 (scientifica) + riporto di arrotondamento
+        val belowUpper = (ApproxDecimal.of(BigDecimal("9.999999999E+11"), budget) as MathResult.Success).value
+        assertEquals("≈999999999900", fmt.format(belowUpper, dec, approxSignificantDigits = 10))
+        val carryUpper = (ApproxDecimal.of(BigDecimal("9.9999999996E+11"), budget) as MathResult.Success).value
+        assertEquals("≈1E+12", fmt.format(carryUpper, dec, approxSignificantDigits = 10))
+        assertEquals("≈999999999960", fmt.format(carryUpper, dec, approxSignificantDigits = 34))
+        val atUpper = (ApproxDecimal.of(BigDecimal("1E+12"), budget) as MathResult.Success).value
+        assertEquals("≈1E+12", fmt.format(atUpper, dec, approxSignificantDigits = 10))
+
+        // Soglia inferiore exp = -6 (piana) vs exp = -7 (scientifica) + riporto di arrotondamento
+        val atLower = (ApproxDecimal.of(BigDecimal("0.000001"), budget) as MathResult.Success).value
+        assertEquals("≈0.000001", fmt.format(atLower, dec, approxSignificantDigits = 10))
+        val belowLower = (ApproxDecimal.of(BigDecimal("9.99999999E-7"), budget) as MathResult.Success).value
+        assertEquals("≈9.99999999E-7", fmt.format(belowLower, dec, approxSignificantDigits = 10))
+        val carryLower = (ApproxDecimal.of(BigDecimal("9.9999999996E-7"), budget) as MathResult.Success).value
+        assertEquals("≈0.000001", fmt.format(carryLower, dec, approxSignificantDigits = 10))
+        assertEquals("≈9.9999999996E-7", fmt.format(carryLower, dec, approxSignificantDigits = 34))
+
+        // Residui vicino a +-10^100 (riferimenti Python 3.12 decimal a 300 cifre)
+        val pow100 = java.math.BigInteger.TEN.pow(100)
+        val xMinus1 = ExactInteger.of(pow100.subtract(java.math.BigInteger.ONE))
+        assertApproxNear("0.579758316381131617643226533214025896", ScientificFunctions.sin(xMinus1, AngleUnit.RADIANS))
+        assertApproxNear("-0.814788496842533788981287787507083772", ScientificFunctions.cos(xMinus1, AngleUnit.RADIANS))
+
+        val negPow100 = ExactInteger.of(pow100.negate())
+        assertApproxNear("0.372376123661276688262086695553164296", ScientificFunctions.sin(negPow100, AngleUnit.RADIANS))
+        assertApproxNear("-0.928081905074655343456194643776955928", ScientificFunctions.cos(negPow100, AngleUnit.RADIANS))
+
+        val negBeyond = ExactInteger.of(pow100.add(java.math.BigInteger.ONE).negate())
+        assertEquals(
+            MathResult.Failure(
+                MathError.TrigArgumentRangeExceeded(
+                    limit = "1e100",
+                    functionName = "sin",
+                    argumentValue = "<-1e100",
+                ),
+            ),
+            ScientificFunctions.sin(negBeyond, AngleUnit.RADIANS),
+        )
+    }
 }

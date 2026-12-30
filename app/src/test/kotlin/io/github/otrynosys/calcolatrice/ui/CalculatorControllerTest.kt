@@ -360,4 +360,80 @@ class CalculatorControllerTest {
         assertNull(controller.state.errorMessage)
         assertTrue(controller.state.result.startsWith("≈3628820.7"))
     }
+
+    @Test
+    fun `RAD e DEG, memoria M+ M- MR MC, Ans, cronologia e backspace scientifico funzionano e sopravvivono allo snapshot`() {
+        val controller = CalculatorController(
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+            onStateChanged = {},
+        )
+
+        // RAD -> DEG: sin(30) in DEG = 0.5 esatto
+        controller.toggleAngleUnit()
+        assertEquals(io.github.otrynosys.calcolatrice.kernel.AngleUnit.DEGREES, controller.state.angleUnit)
+        controller.append("sin(30)")
+        controller.evaluate()
+        assertEquals("0.5", controller.state.result)
+        assertEquals(ExactNumber.of(1, 2), controller.state.lastExactResult)
+
+        // M+ (0 + 1/2 = 1/2), poi 1/3 -> M+ (1/2 + 1/3 = 5/6) esatto senza Double
+        controller.memoryAdd()
+        assertEquals(ExactNumber.of(1, 2), controller.state.memory)
+        controller.clear()
+        controller.append("1/3")
+        controller.evaluate()
+        controller.memoryAdd()
+        assertEquals(ExactNumber.of(5, 6), controller.state.memory)
+
+        // M- (5/6 - 1/3 = 1/2)
+        controller.memorySubtract()
+        assertEquals(ExactNumber.of(1, 2), controller.state.memory)
+
+        // MR e Ans usati in una nuova espressione: M + Ans = 1/2 + 1/3 = 5/6
+        controller.clear()
+        controller.memoryRecall()
+        controller.append("+")
+        controller.insertAns()
+        assertEquals("M+Ans", controller.state.expression)
+        controller.evaluate()
+        assertEquals(ExactNumber.of(5, 6), controller.state.lastExactResult)
+
+        // Cronologia: 3 voci, la più recente è M+Ans
+        assertEquals(3, controller.state.history.size)
+        assertEquals("M+Ans", controller.state.history[0].expression)
+        assertEquals("sin(30)", controller.state.history[2].expression)
+
+        // Snapshot conserva angleUnit e history
+        val restored = controller.snapshot().toUiState()
+        assertEquals(io.github.otrynosys.calcolatrice.kernel.AngleUnit.DEGREES, restored.angleUnit)
+        assertEquals(3, restored.history.size)
+        assertEquals("sin(30)", restored.history[2].expression)
+
+        // Ripristino dalla cronologia non valuta automaticamente e imposta isEditing = true
+        controller.restoreFromHistory(controller.state.history[2])
+        assertEquals("sin(30)", controller.state.expression)
+        assertTrue(controller.state.isEditing)
+
+        // MC azzera memoria; MR su memoria vuota non modifica l'espressione
+        controller.memoryClear()
+        assertNull(controller.state.memory)
+        controller.memoryRecall()
+        assertEquals("sin(30)", controller.state.expression)
+        assertEquals("Memoria vuota.", controller.state.statusMessage)
+
+        // Clear history
+        controller.clearHistory()
+        assertTrue(controller.state.history.isEmpty())
+
+        // Smart backspace su funzioni scientifiche e Ans
+        controller.clear()
+        controller.append("asin(sqrt(Ans")
+        controller.backspace()
+        assertEquals("asin(sqrt(", controller.state.expression)
+        controller.backspace()
+        assertEquals("asin(", controller.state.expression)
+        controller.backspace()
+        assertEquals("", controller.state.expression)
+    }
 }

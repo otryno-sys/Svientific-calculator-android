@@ -258,4 +258,73 @@ class CopyPasteTest {
         vmAfter.evaluate()
         assertEquals("23", vmAfter.uiState.value.result)
     }
+
+    @Test
+    fun `round-trip copyResult incolla e ricalcola a 10 e a 34 cifre significative`() {
+        val clipboard = InMemoryClipboardGateway()
+        val controller = CalculatorController(
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+            clipboardGateway = clipboard,
+            onStateChanged = {},
+        )
+
+        // 1. Round-trip in notazione scientifica (Test 1): 10 cifre (1E+25) e 34 cifre (9.999...E+24)
+        val exprSci = "(sin(10^100)^2 + cos(10^100)^2) × ln(e^3) " +
+            "+ sqrt(99999999999999999999999999999999999999999999999999) " +
+            "- cbrt(987654321098765432109876543210987654321) + 10!"
+        controller.replaceExpression(exprSci)
+        controller.evaluate()
+        assertEquals("≈1E+25", controller.state.result)
+
+        // Copia a 10 cifre -> incolla -> ricalcola -> 10^25 esatto
+        controller.copyResult()
+        assertEquals("1E+25", clipboard.lastWrittenText)
+        controller.clear()
+        controller.pasteFromClipboard()
+        assertEquals("1E+25", controller.state.expression)
+        controller.evaluate()
+        assertNull(controller.state.errorMessage)
+        assertEquals("10000000000000000000000000", controller.state.result)
+
+        // Copia a 34 cifre -> incolla -> ricalcola -> valore decimale esatto con tutte le cifre
+        controller.clear()
+        controller.replaceExpression(exprSci)
+        controller.evaluate()
+        controller.togglePrecisionMode() // 34 cifre
+        assertEquals("≈9.99999999999004132641385807247388E+24", controller.state.result)
+        controller.copyResult()
+        assertEquals("9.99999999999004132641385807247388E+24", clipboard.lastWrittenText)
+
+        controller.clear()
+        controller.pasteFromClipboard()
+        assertEquals("9.99999999999004132641385807247388E+24", controller.state.expression)
+        controller.evaluate()
+        assertNull(controller.state.errorMessage)
+        assertEquals("9999999999990041326413858.07247388", controller.state.result)
+
+        // 2. Round-trip su numero negativo approssimato a 10 cifre e 34 cifre (sqrt(2) * -1)
+        controller.clear()
+        controller.togglePrecisionMode() // torna a 10 cifre
+        controller.replaceExpression("-sqrt(2)")
+        controller.evaluate()
+        assertEquals("≈-1.414213562", controller.state.result)
+        controller.copyResult()
+        assertEquals("-1.414213562", clipboard.lastWrittenText)
+        controller.clear()
+        controller.pasteFromClipboard()
+        controller.evaluate()
+        assertEquals("-1.414213562", controller.state.result)
+
+        controller.clear()
+        controller.replaceExpression("-sqrt(2)")
+        controller.evaluate()
+        controller.togglePrecisionMode() // 34 cifre
+        assertEquals("≈-1.414213562373095048801688724209698", controller.state.result)
+        controller.copyResult()
+        controller.clear()
+        controller.pasteFromClipboard()
+        controller.evaluate()
+        assertEquals("-1.414213562373095048801688724209698", controller.state.result)
+    }
 }
