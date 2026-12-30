@@ -419,21 +419,39 @@ object ScientificFunctions {
         context: ExecutionContext,
     ): MathResult<NumericValue> {
         val workMc = workContext(context)
-        val mcPi = MathContext(MathConstants.PI_DIGITS, RoundingMode.HALF_EVEN)
-        val halfPi = MathConstants.PI_360.divide(MathConstants.TWO, mcPi)
+        var piDigitsUsed = MathConstants.PI_DIGITS
+        var mcPi = MathContext(piDigitsUsed, RoundingMode.HALF_EVEN)
+        var halfPi = MathConstants.PI_360.divide(MathConstants.TWO, mcPi)
 
-        val qBd = xRad.divide(halfPi, mcPi).setScale(0, RoundingMode.HALF_EVEN)
-        val q = qBd.toBigInteger()
-        val r = xRad.subtract(BigDecimal(q).multiply(halfPi, mcPi), mcPi)
+        var qBd = xRad.divide(halfPi, mcPi).setScale(0, RoundingMode.HALF_EVEN)
+        var q = qBd.toBigInteger()
+        var r = xRad.subtract(BigDecimal(q).multiply(halfPi, mcPi), mcPi)
 
-        // Verifica cifre affidabili del resto ridotto (Incarico 010: PI_360 + margine guardia).
-        val intDigits = if (q.signum() == 0) 0 else q.abs().toString().length
-        val cancelDigits = if (r.signum() == 0) 0 else maxOf(0, -(r.precision() - r.scale() - 1))
-        val remainingDigits = MathConstants.PI_DIGITS - intDigits - cancelDigits
+        var intDigits = if (q.signum() == 0) 0 else q.abs().toString().length
+        var cancelDigits = if (r.signum() == 0) 0 else maxOf(0, -(r.precision() - r.scale() - 1))
+        var remainingDigits = piDigitsUsed - intDigits - cancelDigits
+
+        // Precisione adattiva: in caso di cancellazione severa entro 1e200, attinge alla risorsa
+        // offline pi_100000.txt (fino a 2000 cifre) senza modificare il limite 1e200 né rimuovere PRECISION_LIMIT.
+        if (remainingDigits < workMc.precision + 8) {
+            val adaptiveDigits = minOf(2_000, intDigits + cancelDigits + workMc.precision + 32)
+            if (adaptiveDigits > piDigitsUsed && adaptiveDigits <= MathConstants.PI_MAX_SIGNIFICANT_DIGITS) {
+                piDigitsUsed = adaptiveDigits
+                mcPi = MathContext(piDigitsUsed, RoundingMode.HALF_EVEN)
+                halfPi = MathConstants.halfPi(mcPi)
+                qBd = xRad.divide(halfPi, mcPi).setScale(0, RoundingMode.HALF_EVEN)
+                q = qBd.toBigInteger()
+                r = xRad.subtract(BigDecimal(q).multiply(halfPi, mcPi), mcPi)
+                intDigits = if (q.signum() == 0) 0 else q.abs().toString().length
+                cancelDigits = if (r.signum() == 0) 0 else maxOf(0, -(r.precision() - r.scale() - 1))
+                remainingDigits = piDigitsUsed - intDigits - cancelDigits
+            }
+        }
+
         context.trace?.let { recorder ->
             val rCompact = ApproxDecimal.stripTrailingZerosSafe(r.round(MathContext(10, RoundingMode.HALF_UP))).toString()
             recorder.pendingTrigReduction = io.github.otrynosys.calcolatrice.kernel.TrigReductionInfo(
-                piDigits = MathConstants.PI_DIGITS,
+                piDigits = piDigitsUsed,
                 quotientDigits = intDigits,
                 reducedArgument = rCompact,
                 remainingReliableDigits = remainingDigits,
