@@ -4,6 +4,7 @@ import io.github.otrynosys.calcolatrice.kernel.BudgetResource
 import io.github.otrynosys.calcolatrice.kernel.DomainErrorKind
 import io.github.otrynosys.calcolatrice.kernel.ExactResource
 import io.github.otrynosys.calcolatrice.kernel.MathError
+import io.github.otrynosys.calcolatrice.kernel.NumericalErrorKind
 import io.github.otrynosys.calcolatrice.kernel.SyntaxErrorCode
 import io.github.otrynosys.calcolatrice.kernel.UnsupportedFeature
 
@@ -23,7 +24,29 @@ object ErrorFormatter {
                 "Il fattoriale richiede un numero intero."
             DomainErrorKind.INVALID_ARITY ->
                 "Numero di argomenti non valido per la funzione."
+            DomainErrorKind.NEGATIVE_EVEN_ROOT ->
+                "Fuori dominio: radice di indice pari di un numero negativo."
+            DomainErrorKind.NON_POSITIVE_LOGARITHM ->
+                "Fuori dominio: il logaritmo richiede un argomento strettamente positivo."
+            DomainErrorKind.TRIG_OUT_OF_DOMAIN ->
+                "Fuori dominio per la funzione trigonometrica."
+            DomainErrorKind.NEGATIVE_BASE_NON_INTEGER_EXPONENT ->
+                "Fuori dominio: base negativa con esponente non intero."
         }
+
+        is MathError.NumericalError -> when (error.kind) {
+            NumericalErrorKind.OVERFLOW ->
+                "Errore numerico: valore troppo grande (overflow)."
+            NumericalErrorKind.UNDERFLOW ->
+                "Errore numerico: valore troppo piccolo (underflow)."
+            NumericalErrorKind.NON_CONVERGENCE ->
+                "Errore numerico: calcolo non convergente."
+            NumericalErrorKind.PRECISION_LIMIT ->
+                "Errore numerico: precisione insufficiente per questo argomento."
+        }
+
+        is MathError.TrigArgumentRangeExceeded ->
+            "Argomento trigonometrico fuori intervallo (limite: ${error.limit})."
 
         is MathError.UnknownSymbol ->
             "Simbolo sconosciuto: «${error.name}»."

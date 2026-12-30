@@ -1,5 +1,6 @@
 package io.github.otrynosys.calcolatrice.number
 
+import io.github.otrynosys.calcolatrice.kernel.Provenance
 import java.math.BigInteger
 
 /**
@@ -9,7 +10,8 @@ import java.math.BigInteger
  *
  * Ogni frazione ridotta con denominatore 1 si normalizza automaticamente a [ExactInteger].
  */
-sealed class ExactNumber : Comparable<ExactNumber> {
+sealed class ExactNumber : NumericValue, Comparable<ExactNumber> {
+    override val provenance: Provenance get() = Provenance.EXACT
     abstract val numerator: BigInteger
     abstract val denominator: BigInteger
     abstract val isInteger: Boolean

@@ -63,7 +63,7 @@ class CopyPasteTest {
     }
 
     @Test
-    fun `incolla di espressione scientifica viene accettata e mostra errore comprensibile se non supportata`() {
+    fun `incolla di espressione scientifica e test matematico principale vengono valutati correttamente`() {
         val clipboard = InMemoryClipboardGateway()
         clipboard.setText("sin(π÷6) + ln(e) + log(10) + √(9) + 5!")
 
@@ -79,9 +79,19 @@ class CopyPasteTest {
         assertEquals("", controller.state.result)
 
         controller.evaluate()
-        assertEquals("", controller.state.result)
-        assertNotNull(controller.state.errorMessage)
-        assertTrue(controller.state.errorMessage!!.contains("non ancora supportata", ignoreCase = true))
+        assertEquals("125.5", controller.state.result)
+        assertNull(controller.state.errorMessage)
+        controller.toggleDisplayMode()
+        assertEquals("251/2", controller.state.result)
+
+        // Test matematico principale incollato e valutato tramite l'app.
+        controller.setDisplayMode(DisplayMode.DEC)
+        controller.clear()
+        clipboard.setText("((√(2)^8 - 3^4) / (5/7 + 2/3)) + (sin(π/7)^2 + cos(π/7)^2) × ln(e^3) - √(81/16) + 7!/(5!×2!)")
+        controller.pasteFromClipboard()
+        controller.evaluate()
+        assertEquals("≈-25.3189655172", controller.state.result)
+        assertNull(controller.state.errorMessage)
     }
 
     @Test

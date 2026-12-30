@@ -1,0 +1,151 @@
+package io.github.otrynosys.calcolatrice.scientific
+
+import io.github.otrynosys.calcolatrice.kernel.AngleUnit
+import io.github.otrynosys.calcolatrice.kernel.ComputationBudget
+import io.github.otrynosys.calcolatrice.kernel.DomainErrorKind
+import io.github.otrynosys.calcolatrice.kernel.ExecutionContext
+import io.github.otrynosys.calcolatrice.kernel.MathError
+import io.github.otrynosys.calcolatrice.kernel.MathResult
+import io.github.otrynosys.calcolatrice.kernel.NumericalErrorKind
+import io.github.otrynosys.calcolatrice.number.ApproxDecimal
+import io.github.otrynosys.calcolatrice.number.ExactInteger
+import io.github.otrynosys.calcolatrice.number.ExactNumber
+import io.github.otrynosys.calcolatrice.number.NumericArithmetic
+import io.github.otrynosys.calcolatrice.number.NumericValue
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.math.BigDecimal
+
+/**
+ * Test unitari di [ScientificFunctions] e [NumericArithmetic] contro riferimenti indipendenti
+ * calcolati con Python 3.12 (`decimal` ad alta precisione).
+ */
+class ScientificFunctionsTest {
+
+    private fun assertApproxNear(expectedStr: String, actual: MathResult<NumericValue>, tolStr: String = "1e-32") {
+        assertTrue(actual is MathResult.Success, "Atteso Success, ottenuto $actual")
+        val value = (actual as MathResult.Success).value
+        assertTrue(value is ApproxDecimal, "Atteso ApproxDecimal, ottenuto $value")
+        val diff = (value as ApproxDecimal).value.subtract(BigDecimal(expectedStr)).abs()
+        val tol = BigDecimal(tolStr)
+        assertTrue(diff <= tol, "Atteso ~$expectedStr, ottenuto ${value.value} (diff=$diff > $tol)")
+    }
+
+    @Test
+    fun `radici esatte e irrazionali`() {
+        assertEquals(MathResult.Success(ExactInteger.ZERO), ScientificFunctions.sqrt(ExactInteger.ZERO))
+        assertEquals(MathResult.Success(ExactInteger.of(3)), ScientificFunctions.sqrt(ExactInteger.of(9)))
+        assertEquals(MathResult.Success(ExactNumber.of(9, 4)), ScientificFunctions.sqrt(ExactNumber.of(81, 16)))
+        assertEquals(MathResult.Success(ExactInteger.of(-2)), ScientificFunctions.cbrt(ExactInteger.of(-8)))
+        assertEquals(MathResult.Success(ExactNumber.of(3, 2)), ScientificFunctions.cbrt(ExactNumber.of(27, 8)))
+
+        assertApproxNear("1.41421356237309504880168872420969807857", ScientificFunctions.sqrt(ExactInteger.of(2)))
+        assertApproxNear("1.25992104989487316476721060727822835057", ScientificFunctions.cbrt(ExactInteger.of(2)))
+    }
+
+    @Test
+    fun `potenze razionali D3 con base negativa e positiva`() {
+        assertEquals(MathResult.Success(ExactInteger.of(-2)), NumericArithmetic.pow(ExactInteger.of(-8), ExactNumber.of(1, 3)))
+        assertEquals(MathResult.Success(ExactInteger.of(4)), NumericArithmetic.pow(ExactInteger.of(-8), ExactNumber.of(2, 3)))
+        assertEquals(MathResult.Success(ExactNumber.of(-1, 2)), NumericArithmetic.pow(ExactInteger.of(-8), ExactNumber.of(-1, 3)))
+        assertEquals(MathResult.Success(ExactNumber.of(1, 4)), NumericArithmetic.pow(ExactInteger.of(-8), ExactNumber.of(-2, 3)))
+        assertEquals(
+            MathResult.Failure(MathError.DomainError(DomainErrorKind.NEGATIVE_EVEN_ROOT)),
+            NumericArithmetic.pow(ExactInteger.of(-8), ExactNumber.of(1, 2)),
+        )
+    }
+
+    @Test
+    fun `esponenziale e logaritmi esatti e approssimati`() {
+        assertEquals(MathResult.Success(ExactInteger.ONE), ScientificFunctions.exp(ExactInteger.ZERO))
+        assertEquals(MathResult.Success(ExactInteger.ZERO), ScientificFunctions.ln(ExactInteger.ONE))
+        assertEquals(MathResult.Success(ExactInteger.ZERO), ScientificFunctions.log10(ExactInteger.ONE))
+        assertEquals(MathResult.Success(ExactInteger.of(3)), ScientificFunctions.log10(ExactInteger.of(1000)))
+        assertEquals(MathResult.Success(ExactInteger.of(-2)), ScientificFunctions.log10(ExactNumber.of(1, 100)))
+
+        assertApproxNear("4.48168907033806482260205546011927581901", ScientificFunctions.exp(ExactNumber.of(3, 2)))
+        assertApproxNear("0.69314718055994530941723212145817656808", ScientificFunctions.ln(ExactInteger.of(2)))
+        assertApproxNear("0.30102999566398119521373889472449302677", ScientificFunctions.log10(ExactInteger.of(2)))
+    }
+
+    @Test
+    fun `trigonometria e inverse in radianti e gradi contro riferimenti Python`() {
+        // Radianti esatti e approssimati
+        assertEquals(MathResult.Success(ExactInteger.ZERO), ScientificFunctions.sin(ExactInteger.ZERO, AngleUnit.RADIANS))
+        assertEquals(MathResult.Success(ExactInteger.ONE), ScientificFunctions.cos(ExactInteger.ZERO, AngleUnit.RADIANS))
+        assertEquals(MathResult.Success(ExactInteger.ZERO), ScientificFunctions.tan(ExactInteger.ZERO, AngleUnit.RADIANS))
+        assertEquals(MathResult.Success(ExactInteger.ZERO), ScientificFunctions.asin(ExactInteger.ZERO, AngleUnit.RADIANS))
+        assertEquals(MathResult.Success(ExactInteger.ZERO), ScientificFunctions.acos(ExactInteger.ONE, AngleUnit.RADIANS))
+        assertEquals(MathResult.Success(ExactInteger.ZERO), ScientificFunctions.atan(ExactInteger.ZERO, AngleUnit.RADIANS))
+
+        assertApproxNear("0.84147098480789650665250232163029899962", ScientificFunctions.sin(ExactInteger.ONE, AngleUnit.RADIANS))
+        assertApproxNear("0.54030230586813971740093660744297660373", ScientificFunctions.cos(ExactInteger.ONE, AngleUnit.RADIANS))
+        assertApproxNear("1.55740772465490223050697480745836017308", ScientificFunctions.tan(ExactInteger.ONE, AngleUnit.RADIANS))
+        assertApproxNear("0.52359877559829887307710723054658381403", ScientificFunctions.asin(ExactNumber.of(1, 2), AngleUnit.RADIANS))
+        assertApproxNear("1.04719755119659774615421446109316762806", ScientificFunctions.acos(ExactNumber.of(1, 2), AngleUnit.RADIANS))
+        assertApproxNear("0.78539816339744830961566084581987572104", ScientificFunctions.atan(ExactInteger.ONE, AngleUnit.RADIANS))
+        assertApproxNear("1.10714871779409050301706546017853704007", ScientificFunctions.atan(ExactInteger.of(2), AngleUnit.RADIANS))
+
+        // Gradi esatti (teorema di Niven, v2.5 §7.4) e approssimati
+        assertEquals(MathResult.Success(ExactNumber.of(1, 2)), ScientificFunctions.sin(ExactInteger.of(30), AngleUnit.DEGREES))
+        assertEquals(MathResult.Success(ExactNumber.of(1, 2)), ScientificFunctions.cos(ExactInteger.of(60), AngleUnit.DEGREES))
+        assertEquals(MathResult.Success(ExactInteger.ONE), ScientificFunctions.tan(ExactInteger.of(45), AngleUnit.DEGREES))
+        assertEquals(MathResult.Success(ExactInteger.of(30)), ScientificFunctions.asin(ExactNumber.of(1, 2), AngleUnit.DEGREES))
+        assertEquals(MathResult.Success(ExactInteger.of(60)), ScientificFunctions.acos(ExactNumber.of(1, 2), AngleUnit.DEGREES))
+        assertEquals(MathResult.Success(ExactInteger.of(45)), ScientificFunctions.atan(ExactInteger.ONE, AngleUnit.DEGREES))
+
+        assertApproxNear("0.70710678118654752440084436210484903928", ScientificFunctions.sin(ExactInteger.of(45), AngleUnit.DEGREES))
+        assertApproxNear("0.86602540378443864676372317075293618347", ScientificFunctions.cos(ExactInteger.of(30), AngleUnit.DEGREES))
+    }
+
+    @Test
+    fun `precisione configurabile fino a 80 cifre su sqrt(2)`() {
+        val ctx = ExecutionContext(ComputationBudget(decimalPrecision = 80))
+        val res = ScientificFunctions.sqrt(ExactInteger.of(2), ctx)
+        assertApproxNear(
+            "1.414213562373095048801688724209698078569671875376948073176679737990732478462107039",
+            res,
+            tolStr = "1e-75",
+        )
+    }
+
+    @Test
+    fun `errori di dominio, range trigonometrico D9 e overflow`() {
+        assertEquals(
+            MathResult.Failure(MathError.DomainError(DomainErrorKind.NEGATIVE_EVEN_ROOT)),
+            ScientificFunctions.sqrt(ExactInteger.of(-4)),
+        )
+        assertEquals(
+            MathResult.Failure(MathError.DomainError(DomainErrorKind.NON_POSITIVE_LOGARITHM)),
+            ScientificFunctions.ln(ExactInteger.ZERO),
+        )
+        assertEquals(
+            MathResult.Failure(MathError.DomainError(DomainErrorKind.NON_POSITIVE_LOGARITHM)),
+            ScientificFunctions.log10(ExactInteger.of(-5)),
+        )
+        assertEquals(
+            MathResult.Failure(MathError.DomainError(DomainErrorKind.TRIG_OUT_OF_DOMAIN)),
+            ScientificFunctions.tan(ExactInteger.of(90), AngleUnit.DEGREES),
+        )
+        assertEquals(
+            MathResult.Failure(MathError.DomainError(DomainErrorKind.TRIG_OUT_OF_DOMAIN)),
+            ScientificFunctions.asin(ExactInteger.of(2)),
+        )
+        assertEquals(
+            MathResult.Failure(MathError.DomainError(DomainErrorKind.TRIG_OUT_OF_DOMAIN)),
+            ScientificFunctions.acos(ExactNumber.of(-3, 2)),
+        )
+        // D9: |x| > 1e100 in radianti -> TrigArgumentRangeExceeded
+        val hugeRad = ExactInteger.of(java.math.BigInteger.TEN.pow(101))
+        assertEquals(
+            MathResult.Failure(MathError.TrigArgumentRangeExceeded("1e100")),
+            ScientificFunctions.sin(hugeRad, AngleUnit.RADIANS),
+        )
+        // Overflow esponenziale
+        assertEquals(
+            MathResult.Failure(MathError.NumericalError(NumericalErrorKind.OVERFLOW)),
+            ScientificFunctions.exp(ExactInteger.of(100_000)),
+        )
+    }
+}

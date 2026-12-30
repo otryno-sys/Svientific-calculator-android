@@ -16,6 +16,8 @@ class ComputationBudget(
     val maxDecimalScale: Int = 10_000,
     val maxExactIntegerBits: Int = 65_536,
     val maxExactRationalBits: Int = 65_536,
+    val decimalPrecision: Int = DEFAULT_DECIMAL_PRECISION,
+    val maxIterations: Int = 1_000,
     val timeoutMillis: Long = 10_000,
 ) {
     init {
@@ -31,11 +33,21 @@ class ComputationBudget(
         require(maxDecimalScale >= 0) { "maxDecimalScale non può essere negativo" }
         require(maxExactIntegerBits > 0) { "maxExactIntegerBits deve essere positivo" }
         require(maxExactRationalBits > 0) { "maxExactRationalBits deve essere positivo" }
+        require(decimalPrecision in 1..MAX_DECIMAL_PRECISION) {
+            "decimalPrecision deve essere compreso tra 1 e $MAX_DECIMAL_PRECISION (D2)"
+        }
+        require(maxIterations > 0) { "maxIterations deve essere positivo" }
         require(timeoutMillis in 1..MAX_TIMEOUT_MILLIS) { "timeoutMillis fuori intervallo" }
     }
 
-    private companion object {
+    companion object {
+        /** Precisione decimale predefinita: 34 cifre significative (D2). */
+        const val DEFAULT_DECIMAL_PRECISION: Int = 34
+
+        /** Precisione decimale massima configurabile: 100 cifre significative (D2). */
+        const val MAX_DECIMAL_PRECISION: Int = 100
+
         /** Evita l'overflow nella conversione in nanosecondi. */
-        const val MAX_TIMEOUT_MILLIS = Long.MAX_VALUE / 1_000_000L
+        private const val MAX_TIMEOUT_MILLIS = Long.MAX_VALUE / 1_000_000L
     }
 }

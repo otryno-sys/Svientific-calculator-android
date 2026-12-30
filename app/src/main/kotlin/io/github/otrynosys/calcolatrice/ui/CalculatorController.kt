@@ -1,14 +1,20 @@
 package io.github.otrynosys.calcolatrice.ui
 
-import io.github.otrynosys.calcolatrice.expression.ExactEvaluator
+import io.github.otrynosys.calcolatrice.expression.EvaluationEnvironment
+import io.github.otrynosys.calcolatrice.expression.ScientificEvaluator
+import io.github.otrynosys.calcolatrice.kernel.AngleUnit
+import io.github.otrynosys.calcolatrice.kernel.ApproxReason
 import io.github.otrynosys.calcolatrice.kernel.CancellationToken
 import io.github.otrynosys.calcolatrice.kernel.ComputationBudget
 import io.github.otrynosys.calcolatrice.kernel.ExecutionContext
 import io.github.otrynosys.calcolatrice.kernel.MathError
 import io.github.otrynosys.calcolatrice.kernel.MathResult
+import io.github.otrynosys.calcolatrice.number.ApproxDecimal
 import io.github.otrynosys.calcolatrice.number.DisplayMode
 import io.github.otrynosys.calcolatrice.number.ExactNumber
 import io.github.otrynosys.calcolatrice.number.ExactResultFormatter
+import io.github.otrynosys.calcolatrice.number.NumericValue
+import java.math.BigDecimal
 import java.math.BigInteger
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
@@ -16,15 +22,19 @@ import java.util.concurrent.atomic.AtomicLong
 data class CalculatorUiState(
     val expression: String = "",
     val result: String = "",
-    val lastExactResult: ExactNumber? = null,
+    val lastResult: NumericValue? = null,
     val isEditing: Boolean = true,
-    val ans: ExactNumber? = null,
-    val memory: ExactNumber? = null,
+    val ans: NumericValue? = null,
+    val memory: NumericValue? = null,
     val displayMode: DisplayMode = DisplayMode.DEC,
+    val angleUnit: AngleUnit = AngleUnit.RADIANS,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
     val isCalculating: Boolean = false,
-)
+) {
+    /** Comodo accesso al risultato esatto, o `null` se assente o approssimato. */
+    val lastExactResult: ExactNumber? get() = lastResult as? ExactNumber
+}
 
 /**
  * Snapshot serializzabile dello stato della calcolatrice (per `SavedStateHandle` su rotazione
@@ -44,19 +54,19 @@ data class CalculatorSessionSnapshot(
 ) {
     fun toUiState(): CalculatorUiState {
         val mode = if (displayMode == DisplayMode.FRAZ.name) DisplayMode.FRAZ else DisplayMode.DEC
-        val lastExact = decodeExact(lastResultNum, lastResultDen)
-        val formattedResult = if (lastExact != null) {
-            ExactResultFormatter.format(lastExact, mode) ?: ""
+        val lastValue = decodeNumeric(lastResultNum, lastResultDen)
+        val formattedResult = if (lastValue != null) {
+            ExactResultFormatter.format(lastValue, mode) ?: ""
         } else {
             ""
         }
         return CalculatorUiState(
             expression = normalizeDisplayExpression(expression),
             result = formattedResult,
-            lastExactResult = lastExact,
+            lastResult = lastValue,
             isEditing = isEditing,
-            ans = decodeExact(ansNum, ansDen),
-            memory = decodeExact(memoryNum, memoryDen),
+            ans = decodeNumeric(ansNum, ansDen),
+            memory = decodeNumeric(memoryNum, memoryDen),
             displayMode = mode,
             errorMessage = errorMessage,
             statusMessage = null,
@@ -65,24 +75,41 @@ data class CalculatorSessionSnapshot(
     }
 
     companion object {
-        fun fromUiState(state: CalculatorUiState): CalculatorSessionSnapshot =
-            CalculatorSessionSnapshot(
+        private const val APPROX_MARKER = "APPROX"
+
+        fun fromUiState(state: CalculatorUiState): CalculatorSessionSnapshot {
+            val (lNum, lDen) = encodeNumeric(state.lastResult)
+            val (aNum, aDen) = encodeNumeric(state.ans)
+            val (mNum, mDen) = encodeNumeric(state.memory)
+            return CalculatorSessionSnapshot(
                 expression = state.expression,
-                lastResultNum = state.lastExactResult?.numerator?.toString(),
-                lastResultDen = state.lastExactResult?.denominator?.toString(),
+                lastResultNum = lNum,
+                lastResultDen = lDen,
                 isEditing = state.isEditing,
-                ansNum = state.ans?.numerator?.toString(),
-                ansDen = state.ans?.denominator?.toString(),
-                memoryNum = state.memory?.numerator?.toString(),
-                memoryDen = state.memory?.denominator?.toString(),
+                ansNum = aNum,
+                ansDen = aDen,
+                memoryNum = mNum,
+                memoryDen = mDen,
                 displayMode = state.displayMode.name,
                 errorMessage = state.errorMessage,
             )
+        }
 
-        private fun decodeExact(num: String?, den: String?): ExactNumber? {
+        private fun encodeNumeric(value: NumericValue?): Pair<String?, String?> = when (value) {
+            null -> Pair(null, null)
+            is ExactNumber -> Pair(value.numerator.toString(), value.denominator.toString())
+            is ApproxDecimal -> Pair(value.value.toString(), APPROX_MARKER)
+        }
+
+        private fun decodeNumeric(num: String?, den: String?): NumericValue? {
             if (num == null || den == null) return null
             return try {
-                ExactNumber.of(BigInteger(num), BigInteger(den))
+                if (den == APPROX_MARKER) {
+                    val res = ApproxDecimal.of(BigDecimal(num), ComputationBudget(), ApproxReason.APPROXIMATE_INPUT)
+                    (res as? MathResult.Success)?.value
+                } else {
+                    ExactNumber.of(BigInteger(num), BigInteger(den))
+                }
             } catch (_: IllegalArgumentException) {
                 null
             }
@@ -305,7 +332,7 @@ class CalculatorController(
             state.copy(
                 expression = "",
                 result = "",
-                lastExactResult = null,
+                lastResult = null,
                 isEditing = true,
                 errorMessage = null,
                 statusMessage = null,
@@ -314,7 +341,7 @@ class CalculatorController(
         )
     }
 
-    /** Alterna la modalità di visualizzazione DEC ↔ FRAZ senza alterare i valori esatti interni. */
+    /** Alterna la modalità di visualizzazione DEC ↔ FRAZ senza alterare i valori interni. */
     fun toggleDisplayMode() {
         val nextMode = when (state.displayMode) {
             DisplayMode.DEC -> DisplayMode.FRAZ
@@ -325,12 +352,12 @@ class CalculatorController(
 
     fun setDisplayMode(mode: DisplayMode) {
         displayModeStorage.save(mode)
-        val exact = state.lastExactResult
-        if (exact == null) {
+        val last = state.lastResult
+        if (last == null) {
             updateState(state.copy(displayMode = mode, statusMessage = null))
             return
         }
-        val formatted = ExactResultFormatter.format(exact, mode)
+        val formatted = ExactResultFormatter.format(last, mode)
         if (formatted != null) {
             updateState(
                 state.copy(
@@ -352,13 +379,18 @@ class CalculatorController(
         }
     }
 
-    /** Aggiorna la memoria esatta M (preservata su rotazione e cambio DEC/FRAZ). */
-    fun setMemory(value: ExactNumber?) {
+    /** Aggiorna la memoria M (preservata su rotazione e cambio DEC/FRAZ). */
+    fun setMemory(value: NumericValue?) {
         updateState(state.copy(memory = value))
     }
 
     fun evaluate() {
         val expr = state.expression
+        val env = EvaluationEnvironment(
+            angleUnit = state.angleUnit,
+            ans = state.ans,
+            memory = state.memory,
+        )
         cancelRunning()
 
         val requestId = requestCounter.incrementAndGet()
@@ -375,21 +407,21 @@ class CalculatorController(
 
         workerExecutor.execute {
             val context = ExecutionContext(budget = budget, cancellation = token)
-            val outcome = ExactEvaluator.evaluate(expr, context)
+            val outcome = ScientificEvaluator.evaluate(expr, env, context)
 
             uiExecutor.execute {
                 if (requestCounter.get() != requestId) return@execute
                 when (outcome) {
                     is MathResult.Success -> {
-                        val exactValue = outcome.value
-                        val formatted = ExactResultFormatter.format(exactValue, state.displayMode)
+                        val value = outcome.value
+                        val formatted = ExactResultFormatter.format(value, state.displayMode)
                         if (formatted != null) {
                             updateState(
                                 state.copy(
                                     result = formatted,
-                                    lastExactResult = exactValue,
+                                    lastResult = value,
                                     isEditing = false,
-                                    ans = exactValue,
+                                    ans = value,
                                     errorMessage = null,
                                     statusMessage = null,
                                     isCalculating = false,
@@ -399,9 +431,9 @@ class CalculatorController(
                             updateState(
                                 state.copy(
                                     result = "",
-                                    lastExactResult = exactValue,
+                                    lastResult = value,
                                     isEditing = false,
-                                    ans = exactValue,
+                                    ans = value,
                                     errorMessage = "Risultato troppo lungo da visualizzare.",
                                     statusMessage = null,
                                     isCalculating = false,
@@ -417,7 +449,7 @@ class CalculatorController(
                             updateState(
                                 state.copy(
                                     result = "",
-                                    lastExactResult = null,
+                                    lastResult = null,
                                     errorMessage = ErrorFormatter.format(outcome.error),
                                     statusMessage = null,
                                     isCalculating = false,

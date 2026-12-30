@@ -225,10 +225,16 @@ class CalculatorControllerTest {
         assertTrue(controller.state.errorMessage!!.contains("fattoriale", ignoreCase = true))
 
         controller.clear()
-        controller.append("2^(1/2)")
+        controller.append("√(-1)")
         controller.evaluate()
         assertNotNull(controller.state.errorMessage)
-        assertTrue(controller.state.errorMessage!!.contains("non ancora supportato", ignoreCase = true))
+        assertTrue(controller.state.errorMessage!!.contains("dominio", ignoreCase = true))
+
+        controller.clear()
+        controller.append("2^(1/2)")
+        controller.evaluate()
+        assertEquals("≈1.4142135624", controller.state.result)
+        assertNull(controller.state.errorMessage)
     }
 
     @Test

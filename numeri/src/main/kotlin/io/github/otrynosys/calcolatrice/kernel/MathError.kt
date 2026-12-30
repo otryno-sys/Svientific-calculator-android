@@ -39,6 +39,18 @@ sealed class MathError {
         override val position: Int? = null,
     ) : MathError()
 
+    /** Errore numerico: overflow, underflow, mancata convergenza o limite di precisione (v2.5 §7.2). */
+    data class NumericalError(
+        val kind: NumericalErrorKind,
+        override val position: Int? = null,
+    ) : MathError()
+
+    /** Argomento trigonometrico in radianti oltre il limite `|x| <= 1e100` (D9, v2.5 §7.6). */
+    data class TrigArgumentRangeExceeded(
+        val limit: String,
+        override val position: Int? = null,
+    ) : MathError()
+
     /** Esponente di un letterale oltre `maxAbsExponent` (v2.5 §9.3). */
     data class ExponentLimitExceeded(
         val limit: Int,
@@ -88,6 +100,8 @@ sealed class MathError {
         is UnsupportedOperation -> copy(position = position)
         is DivisionByZero -> copy(position = position)
         is DomainError -> copy(position = position)
+        is NumericalError -> copy(position = position)
+        is TrigArgumentRangeExceeded -> copy(position = position)
         is ExponentLimitExceeded -> copy(position = position)
         is NumberScaleExceeded -> copy(position = position)
         is ExactLimitExceeded -> copy(position = position)
@@ -122,11 +136,23 @@ enum class UnsupportedFeature {
     SESSION_NAME,
 }
 
-/** Categorie di errore di dominio dell'aritmetica esatta. */
+/** Categorie di errore di dominio (v2.5 §7.2, §7.3.2). */
 enum class DomainErrorKind {
     NEGATIVE_FACTORIAL,
     NON_INTEGER_FACTORIAL,
     INVALID_ARITY,
+    NEGATIVE_EVEN_ROOT,
+    NON_POSITIVE_LOGARITHM,
+    TRIG_OUT_OF_DOMAIN,
+    NEGATIVE_BASE_NON_INTEGER_EXPONENT,
+}
+
+/** Categorie di errore numerico (v2.5 §7.2). */
+enum class NumericalErrorKind {
+    OVERFLOW,
+    UNDERFLOW,
+    NON_CONVERGENCE,
+    PRECISION_LIMIT,
 }
 
 /** Risorse del calcolo esatto (v2.5 §7.1). */

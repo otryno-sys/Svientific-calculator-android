@@ -35,6 +35,28 @@ object ExactResultFormatter {
     private val FIVE: BigInteger = BigInteger.valueOf(5L)
 
     fun format(
+        value: NumericValue,
+        mode: DisplayMode,
+        maxRepeatingDecimalPlaces: Int = DEFAULT_MAX_REPEATING_DECIMALS,
+        maxExactFiniteDecimals: Int = DEFAULT_MAX_EXACT_FINITE_DECIMALS,
+        maxDisplayChars: Int = DEFAULT_MAX_DISPLAY_CHARS,
+    ): String? = when (value) {
+        is ExactNumber -> format(
+            value = value,
+            mode = mode,
+            maxRepeatingDecimalPlaces = maxRepeatingDecimalPlaces,
+            maxExactFiniteDecimals = maxExactFiniteDecimals,
+            maxDisplayChars = maxDisplayChars,
+        )
+
+        is ApproxDecimal -> formatApproxDecimal(
+            approx = value,
+            maxDecimalPlaces = maxRepeatingDecimalPlaces,
+            maxDisplayChars = maxDisplayChars,
+        )
+    }
+
+    fun format(
         value: ExactNumber,
         mode: DisplayMode,
         maxRepeatingDecimalPlaces: Int = DEFAULT_MAX_REPEATING_DECIMALS,
@@ -53,6 +75,26 @@ object ExactResultFormatter {
                 maxExactFiniteDecimals = maxExactFiniteDecimals,
                 maxDisplayChars = maxDisplayChars,
             ) ?: return null
+        }
+        return if (text.length > maxDisplayChars) null else text
+    }
+
+    private fun formatApproxDecimal(
+        approx: ApproxDecimal,
+        maxDecimalPlaces: Int,
+        maxDisplayChars: Int,
+    ): String? {
+        val bd = approx.value
+        if (bd.signum() == 0) return "≈0"
+
+        val exp = bd.precision() - bd.scale() - 1
+        val text = if (exp >= 12 || exp < -6) {
+            val sci = stripTrailingZerosSafe(bd.round(java.math.MathContext(10, RoundingMode.HALF_UP)))
+            "≈${sci.toString()}"
+        } else {
+            val rounded = bd.setScale(maxDecimalPlaces, RoundingMode.HALF_UP)
+            val plain = stripTrailingZerosSafe(rounded).toPlainString()
+            "≈$plain"
         }
         return if (text.length > maxDisplayChars) null else text
     }

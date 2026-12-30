@@ -4,6 +4,7 @@ import io.github.otrynosys.calcolatrice.kernel.BudgetResource
 import io.github.otrynosys.calcolatrice.kernel.DomainErrorKind
 import io.github.otrynosys.calcolatrice.kernel.ExactResource
 import io.github.otrynosys.calcolatrice.kernel.MathError
+import io.github.otrynosys.calcolatrice.kernel.NumericalErrorKind
 import io.github.otrynosys.calcolatrice.kernel.SyntaxErrorCode
 import io.github.otrynosys.calcolatrice.kernel.UnsupportedFeature
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -19,9 +20,7 @@ class ErrorFormatterTest {
 
         val errors = listOf(
             MathError.DivisionByZero(),
-            MathError.DomainError(DomainErrorKind.NEGATIVE_FACTORIAL),
-            MathError.DomainError(DomainErrorKind.NON_INTEGER_FACTORIAL),
-            MathError.DomainError(DomainErrorKind.INVALID_ARITY),
+            MathError.TrigArgumentRangeExceeded("1e100"),
             MathError.UnknownSymbol("x"),
             MathError.UnsupportedOperation(UnsupportedFeature.FUNCTION, "sin"),
             MathError.UnsupportedOperation(UnsupportedFeature.CONSTANT, "π"),
@@ -36,7 +35,11 @@ class ErrorFormatterTest {
             MathError.BudgetExceeded(BudgetResource.TOKENS, 1000, 500),
             MathError.BudgetExceeded(BudgetResource.AST_NODES, 2000, 500),
             MathError.TimeoutExceeded(10_000),
-        ) + SyntaxErrorCode.entries.map { code ->
+        ) + DomainErrorKind.entries.map { kind ->
+            MathError.DomainError(kind)
+        } + NumericalErrorKind.entries.map { kind ->
+            MathError.NumericalError(kind)
+        } + SyntaxErrorCode.entries.map { code ->
             MathError.SyntaxError(code, position = 0, detail = "?")
         }
 

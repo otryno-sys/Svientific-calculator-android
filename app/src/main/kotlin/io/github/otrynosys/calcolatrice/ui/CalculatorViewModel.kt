@@ -9,7 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.CreationExtras
-import io.github.otrynosys.calcolatrice.number.ExactNumber
+import io.github.otrynosys.calcolatrice.number.NumericValue
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -76,7 +76,7 @@ class CalculatorViewModel(
 
     fun toggleDisplayMode() = controller.toggleDisplayMode()
 
-    fun setMemory(value: ExactNumber?) = controller.setMemory(value)
+    fun setMemory(value: NumericValue?) = controller.setMemory(value)
 
     override fun onCleared() {
         controller.cancelRunning()
