@@ -55,6 +55,7 @@ fun CalculatorScreen(
     onClear: () -> Unit,
     onEvaluate: () -> Unit,
     onToggleDisplayMode: () -> Unit,
+    onTogglePrecisionMode: () -> Unit = {},
 ) {
     val modeLabel = when (state.displayMode) {
         DisplayMode.DEC -> "DEC"
@@ -120,6 +121,7 @@ fun CalculatorScreen(
                         onPaste = onPaste,
                         onCopyExpression = onCopyExpression,
                         onCopyResult = onCopyResult,
+                        onTogglePrecisionMode = onTogglePrecisionMode,
                         modifier = Modifier
                             .weight(0.44f)
                             .fillMaxHeight(),
@@ -147,6 +149,7 @@ fun CalculatorScreen(
                         onPaste = onPaste,
                         onCopyExpression = onCopyExpression,
                         onCopyResult = onCopyResult,
+                        onTogglePrecisionMode = onTogglePrecisionMode,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -171,6 +174,7 @@ private fun CalculatorDisplay(
     onPaste: () -> Unit,
     onCopyExpression: () -> Unit,
     onCopyResult: () -> Unit,
+    onTogglePrecisionMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val actionPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
@@ -178,6 +182,7 @@ private fun CalculatorDisplay(
         color = MaterialTheme.colorScheme.onBackground,
         textAlign = TextAlign.End,
     )
+    val precisionLabel = if (state.showFullPrecision) "34 cifre" else "10 cifre"
 
     Column(
         modifier = modifier,
@@ -188,11 +193,22 @@ private fun CalculatorDisplay(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Modalità: $modeLabel",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Modalità: $modeLabel",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(
+                    onClick = onTogglePrecisionMode,
+                    contentPadding = actionPadding,
+                ) {
+                    Text(text = precisionLabel, maxLines = 1)
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 TextButton(
                     onClick = onPaste,

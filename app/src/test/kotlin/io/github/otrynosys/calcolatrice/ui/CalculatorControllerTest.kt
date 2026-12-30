@@ -233,7 +233,7 @@ class CalculatorControllerTest {
         controller.clear()
         controller.append("2^(1/2)")
         controller.evaluate()
-        assertEquals("≈1.4142135624", controller.state.result)
+        assertEquals("≈1.414213562", controller.state.result)
         assertNull(controller.state.errorMessage)
     }
 
@@ -284,5 +284,80 @@ class CalculatorControllerTest {
         assertEquals(ExactNumber.of(1, 3), restored.ans)
         assertEquals(ExactInteger.of(99), restored.memory)
         assertEquals(DisplayMode.FRAZ, restored.displayMode)
+    }
+
+    @Test
+    fun `cambio 10 e 34 cifre riformatta senza ricalcolare, rispetta copia e sopravvive allo snapshot`() {
+        var workerExecutions = 0
+        val clipboard = InMemoryClipboardGateway()
+        val controller = CalculatorController(
+            workerExecutor = Executor { task ->
+                workerExecutions++
+                task.run()
+            },
+            uiExecutor = directExecutor,
+            clipboardGateway = clipboard,
+            onStateChanged = {},
+        )
+        val expr = "(sin(10^100)^2 + cos(10^100)^2) × ln(e^3) " +
+            "+ sqrt(99999999999999999999999999999999999999999999999999) " +
+            "- cbrt(987654321098765432109876543210987654321) + 10!"
+        controller.setMemory(ExactInteger.of(5))
+        controller.replaceExpression(expr)
+        controller.evaluate()
+
+        assertEquals(1, workerExecutions)
+        assertFalse(controller.state.showFullPrecision)
+        assertEquals("≈1E+25", controller.state.result)
+        val initialAns = controller.state.ans
+        val initialMem = controller.state.memory
+        val initialProv = controller.state.lastResult?.provenance
+
+        controller.copyResult()
+        assertEquals("1E+25", clipboard.lastWrittenText)
+
+        // Passaggio a 34 cifre: nessun ricalcolo, Ans/M/provenienza invariati, copia estesa.
+        controller.togglePrecisionMode()
+        assertEquals(1, workerExecutions)
+        assertTrue(controller.state.showFullPrecision)
+        assertEquals("≈9.99999999999004132641385807247388E+24", controller.state.result)
+        assertEquals(initialAns, controller.state.ans)
+        assertEquals(initialMem, controller.state.memory)
+        assertEquals(initialProv, controller.state.lastResult?.provenance)
+
+        controller.copyResult()
+        assertEquals("9.99999999999004132641385807247388E+24", clipboard.lastWrittenText)
+
+        // Snapshot (rotazione) conserva showFullPrecision e risultato a 34 cifre.
+        val restored = controller.snapshot().toUiState()
+        assertTrue(restored.showFullPrecision)
+        assertEquals("≈9.99999999999004132641385807247388E+24", restored.result)
+    }
+
+    @Test
+    fun `errore trigonometrico strutturato conserva espressione e consente correzione e ricalcolo immediato`() {
+        val controller = CalculatorController(
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+            onStateChanged = {},
+        )
+        val invalidExpr = "sin(10^101) + cos(10^101) + ln(e^10) + sqrt(144) + 10!"
+        controller.replaceExpression(invalidExpr)
+        controller.evaluate()
+
+        assertEquals("", controller.state.result)
+        assertEquals(invalidExpr, controller.state.expression)
+        assertTrue(controller.state.isEditing)
+        val err = controller.state.errorMessage
+        assertNotNull(err)
+        assertTrue(err!!.contains("sin"), "Atteso nome funzione in: $err")
+        assertTrue(err.contains("1E+101"), "Atteso valore argomento in: $err")
+        assertTrue(err.contains("1e100"), "Atteso limite in: $err")
+
+        // Correzione immediata dell'espressione e nuovo calcolo senza perdere il resto.
+        controller.replaceExpression(invalidExpr.replace("10^101", "10^100"))
+        controller.evaluate()
+        assertNull(controller.state.errorMessage)
+        assertTrue(controller.state.result.startsWith("≈3628820.7"))
     }
 }

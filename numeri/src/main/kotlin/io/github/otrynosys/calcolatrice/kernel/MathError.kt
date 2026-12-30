@@ -48,6 +48,8 @@ sealed class MathError {
     /** Argomento trigonometrico in radianti oltre il limite `|x| <= 1e100` (D9, v2.5 §7.6). */
     data class TrigArgumentRangeExceeded(
         val limit: String,
+        val functionName: String? = null,
+        val argumentValue: String? = null,
         override val position: Int? = null,
     ) : MathError()
 

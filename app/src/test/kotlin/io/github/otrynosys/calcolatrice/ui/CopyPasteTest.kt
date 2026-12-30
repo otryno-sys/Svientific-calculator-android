@@ -90,8 +90,10 @@ class CopyPasteTest {
         clipboard.setText("((√(2)^8 - 3^4) / (5/7 + 2/3)) + (sin(π/7)^2 + cos(π/7)^2) × ln(e^3) - √(81/16) + 7!/(5!×2!)")
         controller.pasteFromClipboard()
         controller.evaluate()
-        assertEquals("≈-25.3189655172", controller.state.result)
+        assertEquals("≈-25.31896552", controller.state.result)
         assertNull(controller.state.errorMessage)
+        controller.togglePrecisionMode()
+        assertTrue(controller.state.result.startsWith("≈-25.318965517241379310344827586"))
     }
 
     @Test

@@ -27,6 +27,7 @@ data class CalculatorUiState(
     val ans: NumericValue? = null,
     val memory: NumericValue? = null,
     val displayMode: DisplayMode = DisplayMode.DEC,
+    val showFullPrecision: Boolean = false,
     val angleUnit: AngleUnit = AngleUnit.RADIANS,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
@@ -50,13 +51,19 @@ data class CalculatorSessionSnapshot(
     val memoryNum: String? = null,
     val memoryDen: String? = null,
     val displayMode: String = DisplayMode.DEC.name,
+    val showFullPrecision: Boolean = false,
     val errorMessage: String? = null,
 ) {
     fun toUiState(): CalculatorUiState {
         val mode = if (displayMode == DisplayMode.FRAZ.name) DisplayMode.FRAZ else DisplayMode.DEC
         val lastValue = decodeNumeric(lastResultNum, lastResultDen)
+        val sigDigits = if (showFullPrecision) {
+            ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
+        } else {
+            ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
+        }
         val formattedResult = if (lastValue != null) {
-            ExactResultFormatter.format(lastValue, mode) ?: ""
+            ExactResultFormatter.format(lastValue, mode, approxSignificantDigits = sigDigits) ?: ""
         } else {
             ""
         }
@@ -68,6 +75,7 @@ data class CalculatorSessionSnapshot(
             ans = decodeNumeric(ansNum, ansDen),
             memory = decodeNumeric(memoryNum, memoryDen),
             displayMode = mode,
+            showFullPrecision = showFullPrecision,
             errorMessage = errorMessage,
             statusMessage = null,
             isCalculating = false,
@@ -91,6 +99,7 @@ data class CalculatorSessionSnapshot(
                 memoryNum = mNum,
                 memoryDen = mDen,
                 displayMode = state.displayMode.name,
+                showFullPrecision = state.showFullPrecision,
                 errorMessage = state.errorMessage,
             )
         }
@@ -357,7 +366,11 @@ class CalculatorController(
             updateState(state.copy(displayMode = mode, statusMessage = null))
             return
         }
-        val formatted = ExactResultFormatter.format(last, mode)
+        val formatted = ExactResultFormatter.format(
+            value = last,
+            mode = mode,
+            approxSignificantDigits = approxDigitsFor(state.showFullPrecision),
+        )
         if (formatted != null) {
             updateState(
                 state.copy(
@@ -371,6 +384,43 @@ class CalculatorController(
             updateState(
                 state.copy(
                     displayMode = mode,
+                    result = "",
+                    errorMessage = "Risultato troppo lungo da visualizzare.",
+                    statusMessage = null,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Alterna la visualizzazione dei risultati approssimati tra 10 e 34 cifre significative
+     * senza ricalcolare e senza alterare `Ans`, `M` o la provenienza del risultato.
+     */
+    fun togglePrecisionMode() {
+        val nextFull = !state.showFullPrecision
+        val last = state.lastResult
+        if (last == null) {
+            updateState(state.copy(showFullPrecision = nextFull, statusMessage = null))
+            return
+        }
+        val formatted = ExactResultFormatter.format(
+            value = last,
+            mode = state.displayMode,
+            approxSignificantDigits = approxDigitsFor(nextFull),
+        )
+        if (formatted != null) {
+            updateState(
+                state.copy(
+                    showFullPrecision = nextFull,
+                    result = formatted,
+                    errorMessage = null,
+                    statusMessage = null,
+                ),
+            )
+        } else {
+            updateState(
+                state.copy(
+                    showFullPrecision = nextFull,
                     result = "",
                     errorMessage = "Risultato troppo lungo da visualizzare.",
                     statusMessage = null,
@@ -414,7 +464,11 @@ class CalculatorController(
                 when (outcome) {
                     is MathResult.Success -> {
                         val value = outcome.value
-                        val formatted = ExactResultFormatter.format(value, state.displayMode)
+                        val formatted = ExactResultFormatter.format(
+                            value = value,
+                            mode = state.displayMode,
+                            approxSignificantDigits = approxDigitsFor(state.showFullPrecision),
+                        )
                         if (formatted != null) {
                             updateState(
                                 state.copy(
@@ -450,6 +504,7 @@ class CalculatorController(
                                 state.copy(
                                     result = "",
                                     lastResult = null,
+                                    isEditing = true,
                                     errorMessage = ErrorFormatter.format(outcome.error),
                                     statusMessage = null,
                                     isCalculating = false,
@@ -461,6 +516,13 @@ class CalculatorController(
             }
         }
     }
+
+    private fun approxDigitsFor(showFull: Boolean): Int =
+        if (showFull) {
+            ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
+        } else {
+            ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
+        }
 
     fun snapshot(): CalculatorSessionSnapshot = CalculatorSessionSnapshot.fromUiState(state)
 

@@ -36,7 +36,14 @@ data class EvaluationEnvironment(
  */
 object ScientificEvaluator {
 
-    private class Frame(val node: SyntaxNode, var expanded: Boolean)
+    private enum class FrameKind { NORMAL, LN_OF_EXP, PYTHAGOREAN_TRIG }
+
+    private class Frame(
+        val node: SyntaxNode,
+        var expanded: Boolean,
+        val kind: FrameKind = FrameKind.NORMAL,
+        val trigFn: String? = null,
+    )
 
     fun evaluate(
         node: SyntaxNode,
@@ -123,6 +130,28 @@ object ScientificEvaluator {
                     }
 
                     is SyntaxNode.Binary -> {
+                        // Identità pitagorica rigorosa: sin(x)^2 + cos(x)^2 = 1 (e ordine inverso).
+                        // L'argomento x viene sempre valutato e verificato rispetto ai limiti
+                        // trigonometrici prima di restituire ExactInteger(1).
+                        val pythMatch = if (current.op == BinaryOp.ADD) {
+                            matchPythagoreanTrigSum(current.left, current.right)
+                        } else {
+                            null
+                        }
+                        if (pythMatch != null) {
+                            val (firstFn, sharedArg) = pythMatch
+                            frames.addLast(
+                                Frame(
+                                    node = current,
+                                    expanded = true,
+                                    kind = FrameKind.PYTHAGOREAN_TRIG,
+                                    trigFn = firstFn,
+                                ),
+                            )
+                            frames.addLast(Frame(sharedArg, expanded = false))
+                            continue
+                        }
+
                         frame.expanded = true
                         frames.addLast(frame)
                         frames.addLast(Frame(current.right, expanded = false))
@@ -135,13 +164,28 @@ object ScientificEvaluator {
                         }
                         val argNode = current.arguments[0]
 
-                        // Casi esatti strutturali B2 (senza CAS):
+                        // Casi esatti strutturali B2 / Incarico 008 (senza CAS):
                         // 1. ln(e) = 1
                         if (current.name == "ln" && isEulerConstantNode(argNode)) {
                             values.addLast(ExactInteger.ONE)
                             continue
                         }
-                        // 2. sin/cos/tan di un multiplo razionale esplicito di π in modalità radianti
+                        // 2. ln(e^x) = x e ln(exp(x)) = x: valuta sempre x prima di restituirlo
+                        if (current.name == "ln") {
+                            val expArg = extractEulerExponent(argNode)
+                            if (expArg != null) {
+                                frames.addLast(
+                                    Frame(
+                                        node = current,
+                                        expanded = true,
+                                        kind = FrameKind.LN_OF_EXP,
+                                    ),
+                                )
+                                frames.addLast(Frame(expArg, expanded = false))
+                                continue
+                            }
+                        }
+                        // 3. sin/cos/tan di un multiplo razionale esplicito di π in modalità radianti
                         if (env.angleUnit == AngleUnit.RADIANS &&
                             (current.name == "sin" || current.name == "cos" || current.name == "tan")
                         ) {
@@ -170,39 +214,61 @@ object ScientificEvaluator {
                     }
                 }
             } else {
-                val stepResult: MathResult<NumericValue> = when (current) {
-                    is SyntaxNode.Unary -> {
-                        val operand = values.removeLast()
-                        when (current.op) {
-                            UnaryOp.POS -> MathResult.Success(operand)
-                            UnaryOp.NEG -> NumericArithmetic.negate(operand, context)
+                val stepResult: MathResult<NumericValue> = when (frame.kind) {
+                    FrameKind.LN_OF_EXP -> {
+                        val exponentValue = values.removeLast()
+                        MathResult.Success(exponentValue)
+                    }
+
+                    FrameKind.PYTHAGOREAN_TRIG -> {
+                        val argValue = values.removeLast()
+                        val rangeErr = ScientificFunctions.checkTrigRange(
+                            fn = frame.trigFn ?: "sin",
+                            x = argValue,
+                            unit = env.angleUnit,
+                            context = context,
+                        )
+                        if (rangeErr != null) {
+                            MathResult.Failure(rangeErr)
+                        } else {
+                            MathResult.Success(ExactInteger.ONE)
                         }
                     }
 
-                    is SyntaxNode.Factorial -> {
-                        val operand = values.removeLast()
-                        NumericArithmetic.factorial(operand, context)
-                    }
-
-                    is SyntaxNode.Binary -> {
-                        val right = values.removeLast()
-                        val left = values.removeLast()
-                        when (current.op) {
-                            BinaryOp.ADD -> NumericArithmetic.add(left, right, context)
-                            BinaryOp.SUB -> NumericArithmetic.subtract(left, right, context)
-                            BinaryOp.MUL -> NumericArithmetic.multiply(left, right, context)
-                            BinaryOp.DIV -> NumericArithmetic.divide(left, right, context)
-                            BinaryOp.MOD -> NumericArithmetic.mod(left, right, context)
-                            BinaryOp.POW -> NumericArithmetic.pow(left, right, context)
+                    FrameKind.NORMAL -> when (current) {
+                        is SyntaxNode.Unary -> {
+                            val operand = values.removeLast()
+                            when (current.op) {
+                                UnaryOp.POS -> MathResult.Success(operand)
+                                UnaryOp.NEG -> NumericArithmetic.negate(operand, context)
+                            }
                         }
-                    }
 
-                    is SyntaxNode.FunctionCall -> {
-                        val arg = values.removeLast()
-                        evalFunction(current.name, arg, env.angleUnit, context)
-                    }
+                        is SyntaxNode.Factorial -> {
+                            val operand = values.removeLast()
+                            NumericArithmetic.factorial(operand, context)
+                        }
 
-                    else -> error("Nodo non previsto in riduzione: $current")
+                        is SyntaxNode.Binary -> {
+                            val right = values.removeLast()
+                            val left = values.removeLast()
+                            when (current.op) {
+                                BinaryOp.ADD -> NumericArithmetic.add(left, right, context)
+                                BinaryOp.SUB -> NumericArithmetic.subtract(left, right, context)
+                                BinaryOp.MUL -> NumericArithmetic.multiply(left, right, context)
+                                BinaryOp.DIV -> NumericArithmetic.divide(left, right, context)
+                                BinaryOp.MOD -> NumericArithmetic.mod(left, right, context)
+                                BinaryOp.POW -> NumericArithmetic.pow(left, right, context)
+                            }
+                        }
+
+                        is SyntaxNode.FunctionCall -> {
+                            val arg = values.removeLast()
+                            evalFunction(current.name, arg, env.angleUnit, context)
+                        }
+
+                        else -> error("Nodo non previsto in riduzione: $current")
+                    }
                 }
 
                 when (stepResult) {
@@ -253,6 +319,44 @@ object ScientificEvaluator {
 
     private fun isEulerConstantNode(node: SyntaxNode): Boolean =
         node is SyntaxNode.Identifier && node.kind == NameKind.CONSTANT && node.name == "e"
+
+    /** Riconosce `e^x` oppure `exp(x)` per l'identità rigorosa `ln(e^x) = x`. */
+    private fun extractEulerExponent(node: SyntaxNode): SyntaxNode? = when (node) {
+        is SyntaxNode.Binary ->
+            if (node.op == BinaryOp.POW && isEulerConstantNode(node.left)) node.right else null
+        is SyntaxNode.FunctionCall ->
+            if (node.name == "exp" && node.arguments.size == 1) node.arguments[0] else null
+        else -> null
+    }
+
+    /**
+     * Riconosce `sin(x)^2 + cos(x)^2` oppure `cos(x)^2 + sin(x)^2` (incluse le forme `sin^2(x)` /
+     * `cos^2(x)` che producono lo stesso AST) quando i due argomenti AST sono identici.
+     * Restituisce `(primaFunzione, argomentoCondiviso)`.
+     */
+    private fun matchPythagoreanTrigSum(
+        left: SyntaxNode,
+        right: SyntaxNode,
+    ): Pair<String, SyntaxNode>? {
+        val l = extractTrigSquared(left) ?: return null
+        val r = extractTrigSquared(right) ?: return null
+        val complementary = (l.first == "sin" && r.first == "cos") || (l.first == "cos" && r.first == "sin")
+        if (!complementary) return null
+        if (l.second != r.second) return null
+        return Pair(l.first, l.second)
+    }
+
+    private fun extractTrigSquared(node: SyntaxNode): Pair<String, SyntaxNode>? {
+        if (node !is SyntaxNode.Binary || node.op != BinaryOp.POW) return null
+        val expNode = node.right
+        if (expNode !is SyntaxNode.NumberLiteral) return null
+        val expVal = expNode.value
+        if (expVal !is ExactInteger || expVal.value != java.math.BigInteger.valueOf(2L)) return null
+        val base = node.left
+        if (base !is SyntaxNode.FunctionCall || base.arguments.size != 1) return null
+        if (base.name != "sin" && base.name != "cos") return null
+        return Pair(base.name, base.arguments[0])
+    }
 
     /**
      * Riconosce strutturalmente un multiplo razionale esplicito di `π` (es. `π`, `2π`, `π/6`,

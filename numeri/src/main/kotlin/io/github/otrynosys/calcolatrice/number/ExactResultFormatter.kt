@@ -29,6 +29,8 @@ enum class DisplayMode {
 object ExactResultFormatter {
 
     const val DEFAULT_MAX_REPEATING_DECIMALS: Int = 10
+    const val DEFAULT_APPROX_SIGNIFICANT_DIGITS: Int = 10
+    const val EXTENDED_APPROX_SIGNIFICANT_DIGITS: Int = 34
     const val DEFAULT_MAX_EXACT_FINITE_DECIMALS: Int = 1_000
     const val DEFAULT_MAX_DISPLAY_CHARS: Int = 10_000
 
@@ -40,6 +42,7 @@ object ExactResultFormatter {
         maxRepeatingDecimalPlaces: Int = DEFAULT_MAX_REPEATING_DECIMALS,
         maxExactFiniteDecimals: Int = DEFAULT_MAX_EXACT_FINITE_DECIMALS,
         maxDisplayChars: Int = DEFAULT_MAX_DISPLAY_CHARS,
+        approxSignificantDigits: Int = DEFAULT_APPROX_SIGNIFICANT_DIGITS,
     ): String? = when (value) {
         is ExactNumber -> format(
             value = value,
@@ -51,7 +54,7 @@ object ExactResultFormatter {
 
         is ApproxDecimal -> formatApproxDecimal(
             approx = value,
-            maxDecimalPlaces = maxRepeatingDecimalPlaces,
+            significantDigits = approxSignificantDigits,
             maxDisplayChars = maxDisplayChars,
         )
     }
@@ -81,22 +84,40 @@ object ExactResultFormatter {
 
     private fun formatApproxDecimal(
         approx: ApproxDecimal,
-        maxDecimalPlaces: Int,
+        significantDigits: Int,
         maxDisplayChars: Int,
     ): String? {
+        require(significantDigits > 0) { "significantDigits deve essere positivo" }
+        require(maxDisplayChars > 0) { "maxDisplayChars deve essere positivo" }
+
         val bd = approx.value
         if (bd.signum() == 0) return "≈0"
 
-        val exp = bd.precision() - bd.scale() - 1
-        val text = if (exp >= 12 || exp < -6) {
-            val sci = stripTrailingZerosSafe(bd.round(java.math.MathContext(10, RoundingMode.HALF_UP)))
-            "≈${sci.toString()}"
+        val sig = minOf(significantDigits, approx.precision)
+        val rounded = stripTrailingZerosSafe(bd.round(java.math.MathContext(sig, RoundingMode.HALF_UP)))
+        if (rounded.signum() == 0) return "≈0"
+
+        val exp = rounded.precision() - rounded.scale() - 1
+        val body = if (exp >= 12 || exp < -6) {
+            formatScientific(rounded)
         } else {
-            val rounded = bd.setScale(maxDecimalPlaces, RoundingMode.HALF_UP)
-            val plain = stripTrailingZerosSafe(rounded).toPlainString()
-            "≈$plain"
+            rounded.toPlainString()
         }
+        val text = "≈$body"
         return if (text.length > maxDisplayChars) null else text
+    }
+
+    /**
+     * Formatta un [BigDecimal] non nullo e già privato degli zeri finali in notazione scientifica
+     * normalizzata (`d.dddE+exp` o `dE+exp`), indipendentemente dalla scala interna.
+     */
+    private fun formatScientific(bd: BigDecimal): String {
+        val neg = bd.signum() < 0
+        val digits = bd.unscaledValue().abs().toString()
+        val exp = bd.precision() - bd.scale() - 1
+        val mantissa = if (digits.length == 1) digits else "${digits[0]}.${digits.substring(1)}"
+        val expStr = if (exp >= 0) "+$exp" else "$exp"
+        return "${if (neg) "-" else ""}${mantissa}E$expStr"
     }
 
     private fun formatFraction(value: ExactNumber, maxDisplayChars: Int): String? {

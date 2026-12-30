@@ -301,6 +301,66 @@ object ScientificFunctions {
         return ApproxDecimal.of(out, context.budget, approxProvenanceFor(x, context))
     }
 
+    private val TRIG_MAX_EXACT_INT: BigInteger = BigInteger.TEN.pow(100)
+
+    /**
+     * Verifica che l'argomento [x] rientri nei limiti trigonometrici applicabili per [fn] in [unit]
+     * (confronto esatto per [ExactNumber] senza conversioni preventive a [BigDecimal]).
+     * Restituisce `null` se l'argomento è valido entro i limiti, altrimenti l'errore strutturato.
+     */
+    fun checkTrigRange(
+        fn: String,
+        x: NumericValue,
+        unit: AngleUnit,
+        context: ExecutionContext = ExecutionContext(),
+    ): MathError? {
+        context.checkpoint()?.let { return it }
+        return when (unit) {
+            AngleUnit.RADIANS -> {
+                val exceeds = when (x) {
+                    is ExactInteger -> x.value.abs().compareTo(TRIG_MAX_EXACT_INT) > 0
+                    is ExactRational -> x.numerator.abs().compareTo(TRIG_MAX_EXACT_INT.multiply(x.denominator)) > 0
+                    is ApproxDecimal -> x.value.abs().compareTo(MathConstants.TRIG_MAX_ABS_RAD) > 0
+                }
+                if (exceeds) {
+                    MathError.TrigArgumentRangeExceeded(
+                        limit = "1e100",
+                        functionName = fn,
+                        argumentValue = formatCompactTrigArg(x),
+                    )
+                } else {
+                    null
+                }
+            }
+
+            AngleUnit.DEGREES -> {
+                if (x is ApproxDecimal && x.signum != 0) {
+                    val exp = x.value.precision() - x.value.scale() - 1
+                    if (exp >= x.precision - 2) {
+                        return MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT)
+                    }
+                }
+                null
+            }
+        }
+    }
+
+    private fun formatCompactTrigArg(x: NumericValue): String {
+        val mc = MathContext(10, RoundingMode.HALF_UP)
+        val raw = when (x) {
+            is ExactInteger -> BigDecimal(x.value).round(mc)
+            is ExactRational -> BigDecimal(x.numerator).divide(BigDecimal(x.denominator), mc)
+            is ApproxDecimal -> x.value.round(mc)
+        }
+        val stripped = ApproxDecimal.stripTrailingZerosSafe(raw)
+        // Se x supera di pochissimo 1e100 (es. 10^100 + 1), l'arrotondamento a 10 cifre darebbe
+        // "1E+100": segnaliamo esplicitamente che supera il limite.
+        if (stripped.abs().compareTo(MathConstants.TRIG_MAX_ABS_RAD) == 0) {
+            return if (stripped.signum() < 0) "<-1e100" else ">1e100"
+        }
+        return stripped.toString()
+    }
+
     private fun trigEval(
         fn: String,
         x: NumericValue,
@@ -314,6 +374,7 @@ object ScientificFunctions {
             if (x is ExactNumber) {
                 exactTrigDegrees(fn, x, context)?.let { return it }
             }
+            checkTrigRange(fn, x, unit, context)?.let { return MathResult.Failure(it) }
             val reducedDeg = if (x is ExactNumber) {
                 when (val m = ExactArithmetic.mod(x, DEG_360, context)) {
                     is MathResult.Failure -> return m
@@ -337,10 +398,8 @@ object ScientificFunctions {
             }
         }
 
+        checkTrigRange(fn, x, unit, context)?.let { return MathResult.Failure(it) }
         val bd = x.toBigDecimal(MathContext(MathConstants.PI_DIGITS, RoundingMode.HALF_EVEN))
-        if (bd.abs().compareTo(MathConstants.TRIG_MAX_ABS_RAD) > 0) {
-            return MathResult.Failure(MathError.TrigArgumentRangeExceeded("1e100"))
-        }
         return trigRadians(fn, bd, approxProvenanceFor(x, context), context)
     }
 

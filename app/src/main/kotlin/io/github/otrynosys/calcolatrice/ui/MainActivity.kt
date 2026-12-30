@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
                     onClear = viewModel::clear,
                     onEvaluate = viewModel::evaluate,
                     onToggleDisplayMode = viewModel::toggleDisplayMode,
+                    onTogglePrecisionMode = viewModel::togglePrecisionMode,
                 )
             }
         }

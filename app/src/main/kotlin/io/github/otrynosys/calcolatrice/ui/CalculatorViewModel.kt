@@ -76,6 +76,8 @@ class CalculatorViewModel(
 
     fun toggleDisplayMode() = controller.toggleDisplayMode()
 
+    fun togglePrecisionMode() = controller.togglePrecisionMode()
+
     fun setMemory(value: NumericValue?) = controller.setMemory(value)
 
     override fun onCleared() {
@@ -95,6 +97,7 @@ class CalculatorViewModel(
         private const val KEY_MEM_NUM = "mem_num"
         private const val KEY_MEM_DEN = "mem_den"
         private const val KEY_DISPLAY_MODE = "display_mode"
+        private const val KEY_SHOW_FULL_PRECISION = "show_full_precision"
         private const val KEY_ERROR_MSG = "error_msg"
 
         fun factory(
@@ -129,6 +132,7 @@ class CalculatorViewModel(
                 memoryNum = handle.get<String>(KEY_MEM_NUM),
                 memoryDen = handle.get<String>(KEY_MEM_DEN),
                 displayMode = handle.get<String>(KEY_DISPLAY_MODE) ?: displayModeStorage.load().name,
+                showFullPrecision = handle.get<Boolean>(KEY_SHOW_FULL_PRECISION) ?: false,
                 errorMessage = handle.get<String>(KEY_ERROR_MSG),
             )
             return snapshot.toUiState()
@@ -145,6 +149,7 @@ class CalculatorViewModel(
             handle[KEY_MEM_NUM] = snapshot.memoryNum
             handle[KEY_MEM_DEN] = snapshot.memoryDen
             handle[KEY_DISPLAY_MODE] = snapshot.displayMode
+            handle[KEY_SHOW_FULL_PRECISION] = snapshot.showFullPrecision
             handle[KEY_ERROR_MSG] = snapshot.errorMessage
         }
     }

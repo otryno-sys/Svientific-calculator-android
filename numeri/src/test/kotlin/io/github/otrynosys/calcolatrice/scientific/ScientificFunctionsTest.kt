@@ -136,16 +136,149 @@ class ScientificFunctionsTest {
             MathResult.Failure(MathError.DomainError(DomainErrorKind.TRIG_OUT_OF_DOMAIN)),
             ScientificFunctions.acos(ExactNumber.of(-3, 2)),
         )
-        // D9: |x| > 1e100 in radianti -> TrigArgumentRangeExceeded
+        // D9: |x| > 1e100 in radianti -> TrigArgumentRangeExceeded strutturato
         val hugeRad = ExactInteger.of(java.math.BigInteger.TEN.pow(101))
         assertEquals(
-            MathResult.Failure(MathError.TrigArgumentRangeExceeded("1e100")),
+            MathResult.Failure(
+                MathError.TrigArgumentRangeExceeded(
+                    limit = "1e100",
+                    functionName = "sin",
+                    argumentValue = "1E+101",
+                ),
+            ),
             ScientificFunctions.sin(hugeRad, AngleUnit.RADIANS),
         )
         // Overflow esponenziale
         assertEquals(
             MathResult.Failure(MathError.NumericalError(NumericalErrorKind.OVERFLOW)),
             ScientificFunctions.exp(ExactInteger.of(100_000)),
+        )
+    }
+
+    @Test
+    fun `confine trigonometrico 10^99, 10^100, 10^100+1, 10^100+10^-50 e 10^101 contro riferimenti Python`() {
+        val tol = BigDecimal("1e-32")
+
+        // 10^99 (entro limite): riferimenti Python 3.12 decimal a 300 cifre
+        val x99 = ExactInteger.of(java.math.BigInteger.TEN.pow(99))
+        assertApproxClose(
+            BigDecimal("-0.272511601934365965027706279670516291"),
+            ScientificFunctions.sin(x99, AngleUnit.RADIANS),
+            tol,
+        )
+        assertApproxClose(
+            BigDecimal("0.962152496650695007709222715085387807"),
+            ScientificFunctions.cos(x99, AngleUnit.RADIANS),
+            tol,
+        )
+
+        // 10^100 (esattamente sul limite): riferimenti Python 3.12 decimal a 300 cifre
+        val x100 = ExactInteger.of(java.math.BigInteger.TEN.pow(100))
+        assertApproxClose(
+            BigDecimal("-0.372376123661276688262086695553164296"),
+            ScientificFunctions.sin(x100, AngleUnit.RADIANS),
+            tol,
+        )
+        assertApproxClose(
+            BigDecimal("-0.928081905074655343456194643776955928"),
+            ScientificFunctions.cos(x100, AngleUnit.RADIANS),
+            tol,
+        )
+
+        // 10^100 + 1 (appena oltre il limite): confronto esatto senza arrotondamento
+        val x100Plus1 = ExactInteger.of(java.math.BigInteger.TEN.pow(100).add(java.math.BigInteger.ONE))
+        assertEquals(
+            MathResult.Failure(
+                MathError.TrigArgumentRangeExceeded(
+                    limit = "1e100",
+                    functionName = "sin",
+                    argumentValue = ">1e100",
+                ),
+            ),
+            ScientificFunctions.sin(x100Plus1, AngleUnit.RADIANS),
+        )
+        assertEquals(
+            MathResult.Failure(
+                MathError.TrigArgumentRangeExceeded(
+                    limit = "1e100",
+                    functionName = "cos",
+                    argumentValue = ">1e100",
+                ),
+            ),
+            ScientificFunctions.cos(x100Plus1, AngleUnit.RADIANS),
+        )
+
+        // 10^100 + 10^-50 (razionale appena oltre il limite)
+        val pow50 = java.math.BigInteger.TEN.pow(50)
+        val x100PlusTiny = ExactNumber.of(
+            java.math.BigInteger.TEN.pow(150).add(java.math.BigInteger.ONE),
+            pow50,
+        )
+        assertEquals(
+            MathResult.Failure(
+                MathError.TrigArgumentRangeExceeded(
+                    limit = "1e100",
+                    functionName = "sin",
+                    argumentValue = ">1e100",
+                ),
+            ),
+            ScientificFunctions.sin(x100PlusTiny, AngleUnit.RADIANS),
+        )
+
+        // 10^101 (oltre il limite)
+        val x101 = ExactInteger.of(java.math.BigInteger.TEN.pow(101))
+        assertEquals(
+            MathResult.Failure(
+                MathError.TrigArgumentRangeExceeded(
+                    limit = "1e100",
+                    functionName = "cos",
+                    argumentValue = "1E+101",
+                ),
+            ),
+            ScientificFunctions.cos(x101, AngleUnit.RADIANS),
+        )
+    }
+
+    @Test
+    fun `formatter coerente a 10 e 34 cifre significative per numeri grandi, piccoli e normali`() {
+        val budget = ComputationBudget()
+        // Numero grande con 12 cifre '9' iniziali: 10 cifre -> ≈1E+25, 34 cifre -> tutte visibili
+        val big = (ApproxDecimal.of(
+            BigDecimal("9.999999999990041326413858072473880E+24"),
+            budget,
+        ) as MathResult.Success).value
+        assertEquals("≈1E+25", io.github.otrynosys.calcolatrice.number.ExactResultFormatter.format(big, io.github.otrynosys.calcolatrice.number.DisplayMode.DEC, approxSignificantDigits = 10))
+        assertEquals(
+            "≈9.99999999999004132641385807247388E+24",
+            io.github.otrynosys.calcolatrice.number.ExactResultFormatter.format(big, io.github.otrynosys.calcolatrice.number.DisplayMode.DEC, approxSignificantDigits = 34),
+        )
+
+        // Numero piccolo in ramo non scientifico (exp = -5): 10 cifre significative, non 10 decimali
+        val smallPlain = (ApproxDecimal.of(
+            BigDecimal("0.00001234567890123456789012345678901234"),
+            budget,
+        ) as MathResult.Success).value
+        assertEquals(
+            "≈0.0000123456789",
+            io.github.otrynosys.calcolatrice.number.ExactResultFormatter.format(smallPlain, io.github.otrynosys.calcolatrice.number.DisplayMode.DEC, approxSignificantDigits = 10),
+        )
+        assertEquals(
+            "≈0.00001234567890123456789012345678901234",
+            io.github.otrynosys.calcolatrice.number.ExactResultFormatter.format(smallPlain, io.github.otrynosys.calcolatrice.number.DisplayMode.DEC, approxSignificantDigits = 34),
+        )
+
+        // Numero molto piccolo in notazione scientifica (exp = -20)
+        val tinySci = (ApproxDecimal.of(
+            BigDecimal("1.234567890123456789012345678901234E-20"),
+            budget,
+        ) as MathResult.Success).value
+        assertEquals(
+            "≈1.23456789E-20",
+            io.github.otrynosys.calcolatrice.number.ExactResultFormatter.format(tinySci, io.github.otrynosys.calcolatrice.number.DisplayMode.DEC, approxSignificantDigits = 10),
+        )
+        assertEquals(
+            "≈1.234567890123456789012345678901234E-20",
+            io.github.otrynosys.calcolatrice.number.ExactResultFormatter.format(tinySci, io.github.otrynosys.calcolatrice.number.DisplayMode.DEC, approxSignificantDigits = 34),
         )
     }
 }

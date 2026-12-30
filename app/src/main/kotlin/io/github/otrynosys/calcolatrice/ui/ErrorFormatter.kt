@@ -45,8 +45,11 @@ object ErrorFormatter {
                 "Errore numerico: precisione insufficiente per questo argomento."
         }
 
-        is MathError.TrigArgumentRangeExceeded ->
-            "Argomento trigonometrico fuori intervallo (limite: ${error.limit})."
+        is MathError.TrigArgumentRangeExceeded -> {
+            val fnPart = error.functionName?.let { "Funzione «$it»: " } ?: ""
+            val valPart = error.argumentValue?.let { "valore: $it, " } ?: ""
+            "${fnPart}argomento trigonometrico fuori intervallo (${valPart}limite: ${error.limit})."
+        }
 
         is MathError.UnknownSymbol ->
             "Simbolo sconosciuto: «${error.name}»."
