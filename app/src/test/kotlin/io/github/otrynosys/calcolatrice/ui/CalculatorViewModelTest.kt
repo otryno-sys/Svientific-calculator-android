@@ -22,13 +22,22 @@ class CalculatorViewModelTest {
         val handle = SavedStateHandle()
         val storage = InMemoryDisplayModeStorage()
 
-        val vmBefore = CalculatorViewModel(handle, storage, directExecutor, directExecutor)
+        val vmBefore = CalculatorViewModel(
+            savedStateHandle = handle,
+            displayModeStorage = storage,
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+        )
         vmBefore.append("12×3+4")
         assertEquals("12×3+4", vmBefore.uiState.value.expression)
         assertTrue(vmBefore.uiState.value.isEditing)
 
-        // Simulazione ricreazione con lo stesso SavedStateHandle.
-        val vmAfter = CalculatorViewModel(handle, storage, directExecutor, directExecutor)
+        val vmAfter = CalculatorViewModel(
+            savedStateHandle = handle,
+            displayModeStorage = storage,
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+        )
         assertEquals("12×3+4", vmAfter.uiState.value.expression)
         assertEquals("", vmAfter.uiState.value.result)
         assertTrue(vmAfter.uiState.value.isEditing)
@@ -39,20 +48,29 @@ class CalculatorViewModelTest {
         val handle = SavedStateHandle()
         val storage = InMemoryDisplayModeStorage()
 
-        val vmBefore = CalculatorViewModel(handle, storage, directExecutor, directExecutor)
+        val vmBefore = CalculatorViewModel(
+            savedStateHandle = handle,
+            displayModeStorage = storage,
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+        )
         vmBefore.append("22/7")
         vmBefore.evaluate()
         assertEquals("≈3.1428571429", vmBefore.uiState.value.result)
         assertFalse(vmBefore.uiState.value.isEditing)
 
-        val vmAfter = CalculatorViewModel(handle, storage, directExecutor, directExecutor)
+        val vmAfter = CalculatorViewModel(
+            savedStateHandle = handle,
+            displayModeStorage = storage,
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+        )
         assertEquals("22/7", vmAfter.uiState.value.expression)
         assertEquals("≈3.1428571429", vmAfter.uiState.value.result)
         assertEquals(ExactNumber.of(22, 7), vmAfter.uiState.value.lastExactResult)
         assertEquals(ExactNumber.of(22, 7), vmAfter.uiState.value.ans)
         assertFalse(vmAfter.uiState.value.isEditing)
 
-        // Dopo la rotazione il selettore DEC/FRAZ continua a funzionare sul valore esatto conservato.
         vmAfter.toggleDisplayMode()
         assertEquals(DisplayMode.FRAZ, vmAfter.uiState.value.displayMode)
         assertEquals("22/7", vmAfter.uiState.value.result)
@@ -63,14 +81,24 @@ class CalculatorViewModelTest {
         val handle = SavedStateHandle()
         val storage = InMemoryDisplayModeStorage()
 
-        val vmBefore = CalculatorViewModel(handle, storage, directExecutor, directExecutor)
+        val vmBefore = CalculatorViewModel(
+            savedStateHandle = handle,
+            displayModeStorage = storage,
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+        )
         vmBefore.append("1/3")
         vmBefore.evaluate()
         vmBefore.setMemory(ExactNumber.of(5, 8))
         vmBefore.toggleDisplayMode() // FRAZ
-        vmBefore.append("+2") // modifica espressione dopo calcolo
+        vmBefore.append("+2")
 
-        val vmAfter = CalculatorViewModel(handle, storage, directExecutor, directExecutor)
+        val vmAfter = CalculatorViewModel(
+            savedStateHandle = handle,
+            displayModeStorage = storage,
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+        )
         assertEquals("1/3+2", vmAfter.uiState.value.expression)
         assertEquals("1/3", vmAfter.uiState.value.result)
         assertTrue(vmAfter.uiState.value.isEditing)

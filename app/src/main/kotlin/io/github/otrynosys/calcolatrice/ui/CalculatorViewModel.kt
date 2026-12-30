@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.CreationExtras
+import io.github.otrynosys.calcolatrice.number.ExactNumber
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -21,6 +22,7 @@ import java.util.concurrent.Executors
 class CalculatorViewModel(
     private val savedStateHandle: SavedStateHandle,
     displayModeStorage: DisplayModeStorage,
+    clipboardGateway: ClipboardGateway = InMemoryClipboardGateway(),
     workerExecutor: Executor? = null,
     uiExecutor: Executor? = null,
 ) : ViewModel() {
@@ -48,6 +50,7 @@ class CalculatorViewModel(
         workerExecutor = effectiveWorker,
         uiExecutor = effectiveUi,
         displayModeStorage = displayModeStorage,
+        clipboardGateway = clipboardGateway,
         initialState = initialState,
         onStateChanged = { newState ->
             _uiState.value = newState
@@ -57,6 +60,14 @@ class CalculatorViewModel(
 
     fun append(snippet: String) = controller.append(snippet)
 
+    fun replaceExpression(newExpression: String) = controller.replaceExpression(newExpression)
+
+    fun pasteFromClipboard() = controller.pasteFromClipboard()
+
+    fun copyExpression() = controller.copyExpression()
+
+    fun copyResult() = controller.copyResult()
+
     fun backspace() = controller.backspace()
 
     fun clear() = controller.clear()
@@ -65,8 +76,7 @@ class CalculatorViewModel(
 
     fun toggleDisplayMode() = controller.toggleDisplayMode()
 
-    fun setMemory(value: io.github.otrynosys.calcolatrice.number.ExactNumber?) =
-        controller.setMemory(value)
+    fun setMemory(value: ExactNumber?) = controller.setMemory(value)
 
     override fun onCleared() {
         controller.cancelRunning()
@@ -87,7 +97,10 @@ class CalculatorViewModel(
         private const val KEY_DISPLAY_MODE = "display_mode"
         private const val KEY_ERROR_MSG = "error_msg"
 
-        fun factory(displayModeStorage: DisplayModeStorage): ViewModelProvider.Factory =
+        fun factory(
+            displayModeStorage: DisplayModeStorage,
+            clipboardGateway: ClipboardGateway,
+        ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(
@@ -95,7 +108,7 @@ class CalculatorViewModel(
                     extras: CreationExtras,
                 ): T {
                     val handle = extras.createSavedStateHandle()
-                    return CalculatorViewModel(handle, displayModeStorage) as T
+                    return CalculatorViewModel(handle, displayModeStorage, clipboardGateway) as T
                 }
             }
 

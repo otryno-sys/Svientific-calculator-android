@@ -63,6 +63,12 @@ internal class Lexer(
                 continue
             }
 
+            if (ch == '√') {
+                addToken(tokens, Token(TokenType.IDENT, "sqrt", i, nameKind = NameKind.FUNCTION))
+                i++
+                continue
+            }
+
             if (isIdentStart(ch)) {
                 val start = i
                 i++
@@ -77,9 +83,9 @@ internal class Lexer(
 
             val singleType = when (ch) {
                 '+' -> TokenType.PLUS
-                '-' -> TokenType.MINUS
+                '-', '−' -> TokenType.MINUS
                 '*', '×' -> TokenType.STAR
-                '/' -> TokenType.SLASH
+                '/', '÷' -> TokenType.SLASH
                 '^' -> TokenType.CARET
                 '!' -> TokenType.BANG
                 '(' -> TokenType.LPAREN
@@ -150,7 +156,7 @@ internal class Lexer(
     }
 
     private fun isWhitespace(ch: Char): Boolean =
-        ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'
+        ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\u00A0'
 
     private fun isAsciiDigit(ch: Char): Boolean = ch in '0'..'9'
 

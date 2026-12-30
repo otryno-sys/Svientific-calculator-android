@@ -245,6 +245,15 @@ class ParserEdgeAndLimitsTest {
         assertEquals("Mul(Call(sin,[Id x]), Call(cos,[Id x]))", (ExpressionParser.parse("sin x × cos x") as MathResult.Success).value.toString())
         assertEquals("Mul(Id x, Id y)", (ExpressionParser.parse("x×y") as MathResult.Success).value.toString())
         assertEquals("Id xy", (ExpressionParser.parse("xy") as MathResult.Success).value.toString())
+
+        // Caratteri Unicode matematici copiati/incollati: ÷, −, √, NBSP
+        assertEquals("Div(Num 6, Num 3)", (ExpressionParser.parse("6÷3") as MathResult.Success).value.toString())
+        assertEquals("Sub(Num 5, Num 3)", (ExpressionParser.parse("5−3") as MathResult.Success).value.toString())
+        assertEquals("Call(sqrt,[Num 9])", (ExpressionParser.parse("√(9)") as MathResult.Success).value.toString())
+        assertEquals("Call(sqrt,[Num 9])", (ExpressionParser.parse("√9") as MathResult.Success).value.toString())
+        assertEquals("Mul(Num 2, Call(sqrt,[Num 3]))", (ExpressionParser.parse("2√(3)") as MathResult.Success).value.toString())
+        assertEquals("Call(sin,[Div(Pi, Num 6)])", (ExpressionParser.parse("sin(π÷6)") as MathResult.Success).value.toString())
+        assertEquals("Add(Call(ln,[Id e]), Call(log,[Num 10]))", (ExpressionParser.parse("ln(e)\u00A0+\u00A0log(10)") as MathResult.Success).value.toString())
     }
 
     @Test

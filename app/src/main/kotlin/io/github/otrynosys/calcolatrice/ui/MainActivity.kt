@@ -12,9 +12,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val storage = SharedPreferencesDisplayModeStorage(applicationContext)
+        val clipboard = AndroidClipboardGateway(applicationContext)
         val viewModel = ViewModelProvider(
             this,
-            CalculatorViewModel.factory(storage),
+            CalculatorViewModel.factory(storage, clipboard),
         )[CalculatorViewModel::class.java]
 
         setContent {
@@ -22,6 +23,10 @@ class MainActivity : ComponentActivity() {
                 CalculatorScreen(
                     state = viewModel.uiState.value,
                     onAppend = viewModel::append,
+                    onReplaceExpression = viewModel::replaceExpression,
+                    onPaste = viewModel::pasteFromClipboard,
+                    onCopyExpression = viewModel::copyExpression,
+                    onCopyResult = viewModel::copyResult,
                     onBackspace = viewModel::backspace,
                     onClear = viewModel::clear,
                     onEvaluate = viewModel::evaluate,

@@ -22,6 +22,7 @@ data class CalculatorUiState(
     val memory: ExactNumber? = null,
     val displayMode: DisplayMode = DisplayMode.DEC,
     val errorMessage: String? = null,
+    val statusMessage: String? = null,
     val isCalculating: Boolean = false,
 )
 
@@ -58,6 +59,7 @@ data class CalculatorSessionSnapshot(
             memory = decodeExact(memoryNum, memoryDen),
             displayMode = mode,
             errorMessage = errorMessage,
+            statusMessage = null,
             isCalculating = false,
         )
     }
@@ -92,18 +94,37 @@ internal fun normalizeDisplayExpression(expression: String): String =
     expression.replace('*', '×')
 
 /**
+ * Sanitizza il testo incollato senza alterarne il significato matematico:
+ * - elimina solo spazi/a-capo ai bordi esterni;
+ * - trasforma eventuali a-capo/tab interni in spazi singoli;
+ * - normalizza '*' in '×' per coerenza visiva con il tastierino.
+ */
+internal fun sanitizePastedText(raw: String): String {
+    val sb = StringBuilder(raw.length)
+    for (ch in raw) {
+        when (ch) {
+            '\r', '\n', '\t' -> sb.append(' ')
+            '*' -> sb.append('×')
+            else -> sb.append(ch)
+        }
+    }
+    return sb.toString().trim()
+}
+
+/**
  * Controller dell'interfaccia calcolatrice.
  *
  * Delega interamente parsing e valutazione a [ExactEvaluator] su un [workerExecutor]
  * separato dal thread dell'interfaccia, con annullamento cooperativo delle richieste superate.
- * Mantiene il valore interno esatto ([CalculatorUiState.lastExactResult], [CalculatorUiState.ans],
- * [CalculatorUiState.memory]) e separa la formattazione DEC/FRAZ dal calcolo.
+ * Non legge mai [clipboardGateway] senza un'azione esplicita dell'utente e non esegue mai
+ * automaticamente il contenuto incollato.
  */
 class CalculatorController(
     private val budget: ComputationBudget = ComputationBudget(),
     private val workerExecutor: Executor,
     private val uiExecutor: Executor,
     private val displayModeStorage: DisplayModeStorage = InMemoryDisplayModeStorage(),
+    private val clipboardGateway: ClipboardGateway = InMemoryClipboardGateway(),
     initialState: CalculatorUiState? = null,
     private val onStateChanged: (CalculatorUiState) -> Unit,
 ) {
@@ -121,12 +142,139 @@ class CalculatorController(
     fun append(snippet: String) {
         cancelRunning()
         val normalized = normalizeDisplayExpression(snippet)
+        val combined = state.expression + normalized
+        if (combined.length > budget.maxInputChars) {
+            updateState(
+                state.copy(
+                    errorMessage = "Espressione troppo lunga (massimo ${budget.maxInputChars} caratteri).",
+                    statusMessage = null,
+                    isCalculating = false,
+                ),
+            )
+            return
+        }
         updateState(
             state.copy(
-                expression = state.expression + normalized,
+                expression = combined,
                 isEditing = true,
                 errorMessage = null,
+                statusMessage = null,
                 isCalculating = false,
+            ),
+        )
+    }
+
+    /**
+     * Aggiorna l'espressione a seguito di modifica diretta nel campo testo (es. menu contestuale
+     * Android Incolla/Taglia o posizionamento cursore). Non esegue mai la valutazione automatica.
+     */
+    fun replaceExpression(newExpression: String) {
+        cancelRunning()
+        val cleaned = buildString(newExpression.length) {
+            for (ch in newExpression) {
+                when (ch) {
+                    '\r', '\n', '\t' -> append(' ')
+                    '*' -> append('×')
+                    else -> append(ch)
+                }
+            }
+        }
+        if (cleaned.length > budget.maxInputChars) {
+            updateState(
+                state.copy(
+                    errorMessage = "Testo troppo lungo da incollare (massimo ${budget.maxInputChars} caratteri).",
+                    statusMessage = null,
+                    isCalculating = false,
+                ),
+            )
+            return
+        }
+        updateState(
+            state.copy(
+                expression = cleaned,
+                isEditing = true,
+                errorMessage = null,
+                statusMessage = null,
+                isCalculating = false,
+            ),
+        )
+    }
+
+    /**
+     * Legge esplicitamente gli appunti di sistema e aggiunge il contenuto all'espressione corrente
+     * senza eseguire il calcolo. Preserva l'espressione esistente in caso di appunti vuoti,
+     * contenuto non testuale o superamento del limite di lunghezza.
+     */
+    fun pasteFromClipboard() {
+        when (val read = clipboardGateway.readText()) {
+            ClipboardReadResult.Empty -> {
+                updateState(state.copy(statusMessage = "Appunti vuoti."))
+            }
+
+            ClipboardReadResult.NonText -> {
+                updateState(state.copy(statusMessage = "Contenuto negli appunti non testuale."))
+            }
+
+            is ClipboardReadResult.Text -> {
+                val sanitized = sanitizePastedText(read.value)
+                if (sanitized.isEmpty()) {
+                    updateState(state.copy(statusMessage = "Appunti vuoti."))
+                    return
+                }
+                val combined = state.expression + sanitized
+                if (combined.length > budget.maxInputChars) {
+                    updateState(
+                        state.copy(
+                            errorMessage = "Testo troppo lungo da incollare (massimo ${budget.maxInputChars} caratteri).",
+                            statusMessage = null,
+                        ),
+                    )
+                    return
+                }
+                cancelRunning()
+                updateState(
+                    state.copy(
+                        expression = combined,
+                        isEditing = true,
+                        errorMessage = null,
+                        statusMessage = "Espressione incollata.",
+                        isCalculating = false,
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Copia l'espressione corrente negli appunti di sistema. */
+    fun copyExpression() {
+        val expr = state.expression
+        if (expr.isEmpty()) {
+            updateState(state.copy(statusMessage = "Nessuna espressione da copiare."))
+            return
+        }
+        val ok = clipboardGateway.writeText("Espressione", expr)
+        updateState(
+            state.copy(
+                statusMessage = if (ok) "Espressione copiata." else "Impossibile copiare negli appunti.",
+            ),
+        )
+    }
+
+    /**
+     * Copia il risultato visualizzato negli appunti come testo utilizzabile anche da altre app
+     * (rimuovendo l'eventuale prefisso visivo `≈`).
+     */
+    fun copyResult() {
+        val res = state.result
+        if (res.isEmpty()) {
+            updateState(state.copy(statusMessage = "Nessun risultato da copiare."))
+            return
+        }
+        val plain = res.removePrefix("≈")
+        val ok = clipboardGateway.writeText("Risultato", plain)
+        updateState(
+            state.copy(
+                statusMessage = if (ok) "Risultato copiato." else "Impossibile copiare negli appunti.",
             ),
         )
     }
@@ -145,6 +293,7 @@ class CalculatorController(
                 expression = next,
                 isEditing = true,
                 errorMessage = null,
+                statusMessage = null,
                 isCalculating = false,
             ),
         )
@@ -159,6 +308,7 @@ class CalculatorController(
                 lastExactResult = null,
                 isEditing = true,
                 errorMessage = null,
+                statusMessage = null,
                 isCalculating = false,
             ),
         )
@@ -177,7 +327,7 @@ class CalculatorController(
         displayModeStorage.save(mode)
         val exact = state.lastExactResult
         if (exact == null) {
-            updateState(state.copy(displayMode = mode))
+            updateState(state.copy(displayMode = mode, statusMessage = null))
             return
         }
         val formatted = ExactResultFormatter.format(exact, mode)
@@ -187,6 +337,7 @@ class CalculatorController(
                     displayMode = mode,
                     result = formatted,
                     errorMessage = null,
+                    statusMessage = null,
                 ),
             )
         } else {
@@ -195,6 +346,7 @@ class CalculatorController(
                     displayMode = mode,
                     result = "",
                     errorMessage = "Risultato troppo lungo da visualizzare.",
+                    statusMessage = null,
                 ),
             )
         }
@@ -216,6 +368,7 @@ class CalculatorController(
         updateState(
             state.copy(
                 errorMessage = null,
+                statusMessage = null,
                 isCalculating = true,
             ),
         )
@@ -238,6 +391,7 @@ class CalculatorController(
                                     isEditing = false,
                                     ans = exactValue,
                                     errorMessage = null,
+                                    statusMessage = null,
                                     isCalculating = false,
                                 ),
                             )
@@ -249,6 +403,7 @@ class CalculatorController(
                                     isEditing = false,
                                     ans = exactValue,
                                     errorMessage = "Risultato troppo lungo da visualizzare.",
+                                    statusMessage = null,
                                     isCalculating = false,
                                 ),
                             )
@@ -264,6 +419,7 @@ class CalculatorController(
                                     result = "",
                                     lastExactResult = null,
                                     errorMessage = ErrorFormatter.format(outcome.error),
+                                    statusMessage = null,
                                     isCalculating = false,
                                 ),
                             )

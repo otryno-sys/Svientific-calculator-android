@@ -1,6 +1,7 @@
 package io.github.otrynosys.calcolatrice.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -22,9 +25,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.otrynosys.calcolatrice.number.DisplayMode
@@ -41,6 +47,10 @@ private data class KeySpec(
 fun CalculatorScreen(
     state: CalculatorUiState,
     onAppend: (String) -> Unit,
+    onReplaceExpression: (String) -> Unit,
+    onPaste: () -> Unit,
+    onCopyExpression: () -> Unit,
+    onCopyResult: () -> Unit,
     onBackspace: () -> Unit,
     onClear: () -> Unit,
     onEvaluate: () -> Unit,
@@ -106,8 +116,12 @@ fun CalculatorScreen(
                     CalculatorDisplay(
                         state = state,
                         modeLabel = modeLabel,
+                        onReplaceExpression = onReplaceExpression,
+                        onPaste = onPaste,
+                        onCopyExpression = onCopyExpression,
+                        onCopyResult = onCopyResult,
                         modifier = Modifier
-                            .weight(0.42f)
+                            .weight(0.44f)
                             .fillMaxHeight(),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -117,7 +131,7 @@ fun CalculatorScreen(
                         rows = rows,
                         fillHeight = true,
                         modifier = Modifier
-                            .weight(0.58f)
+                            .weight(0.56f)
                             .fillMaxHeight(),
                     )
                 }
@@ -129,6 +143,10 @@ fun CalculatorScreen(
                     CalculatorDisplay(
                         state = state,
                         modeLabel = modeLabel,
+                        onReplaceExpression = onReplaceExpression,
+                        onPaste = onPaste,
+                        onCopyExpression = onCopyExpression,
+                        onCopyResult = onCopyResult,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -149,17 +167,56 @@ fun CalculatorScreen(
 private fun CalculatorDisplay(
     state: CalculatorUiState,
     modeLabel: String,
+    onReplaceExpression: (String) -> Unit,
+    onPaste: () -> Unit,
+    onCopyExpression: () -> Unit,
+    onCopyResult: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val actionPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+    val expressionTextStyle = MaterialTheme.typography.headlineMedium.copy(
+        color = MaterialTheme.colorScheme.onBackground,
+        textAlign = TextAlign.End,
+    )
+
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(
-            text = "Modalità: $modeLabel",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Modalità: $modeLabel",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                TextButton(
+                    onClick = onPaste,
+                    contentPadding = actionPadding,
+                ) {
+                    Text(text = "Incolla", maxLines = 1)
+                }
+                TextButton(
+                    onClick = onCopyExpression,
+                    enabled = state.expression.isNotEmpty(),
+                    contentPadding = actionPadding,
+                ) {
+                    Text(text = "Copia espr.", maxLines = 1)
+                }
+                TextButton(
+                    onClick = onCopyResult,
+                    enabled = state.result.isNotEmpty(),
+                    contentPadding = actionPadding,
+                ) {
+                    Text(text = "Copia ris.", maxLines = 1)
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -167,11 +224,30 @@ private fun CalculatorDisplay(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.Bottom,
         ) {
-            Text(
-                text = normalizeDisplayExpression(state.expression).ifEmpty { "0" },
-                style = MaterialTheme.typography.headlineMedium,
-                textAlign = TextAlign.End,
+            // BasicTextField supporta il normale menu contestuale Android (Incolla, Copia, Seleziona)
+            // e consente di modificare direttamente espressioni anche lunghe.
+            BasicTextField(
+                value = normalizeDisplayExpression(state.expression),
+                onValueChange = onReplaceExpression,
+                textStyle = expressionTextStyle,
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier.fillMaxWidth(),
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        if (state.expression.isEmpty()) {
+                            Text(
+                                text = "0",
+                                style = expressionTextStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        innerTextField()
+                    }
+                },
             )
             Spacer(modifier = Modifier.height(8.dp))
             when {
@@ -189,10 +265,22 @@ private fun CalculatorDisplay(
                     textAlign = TextAlign.End,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                state.result.isNotEmpty() -> Text(
-                    text = state.result,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                state.result.isNotEmpty() -> SelectionContainer {
+                    Text(
+                        text = state.result,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            if (state.statusMessage != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = state.statusMessage,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.End,
                     modifier = Modifier.fillMaxWidth(),
                 )

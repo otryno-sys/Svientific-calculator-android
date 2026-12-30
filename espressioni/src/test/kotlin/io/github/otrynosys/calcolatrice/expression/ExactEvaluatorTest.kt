@@ -58,6 +58,11 @@ class ExactEvaluatorTest {
         "'1/2×3', '3/2'",
         "'(2^-3)×4', '1/2'",
         "'0.1×0.2', '1/50'",
+        "'6÷3', '2'",
+        "'2×3÷4', '3/2'",
+        "'5−3', '2'",
+        "'−2^2', '-4'",
+        "'2^−3', '1/8'",
         "'(-3/5)^-3 + 5/27', '-40/9'",
         "'(10!)/(7!*3!)', '120'",
     )
@@ -71,6 +76,8 @@ class ExactEvaluatorTest {
     @CsvSource(
         "'sqrt(2)', FUNCTION",
         "'sqrt(4)', FUNCTION",
+        "'√(9)', FUNCTION",
+        "'√9', FUNCTION",
         "'cbrt(8)', FUNCTION",
         "'sin(0)', FUNCTION",
         "'cos(0)', FUNCTION",
