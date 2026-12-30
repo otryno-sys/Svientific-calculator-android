@@ -168,6 +168,9 @@ internal object BigDecimalMath {
      */
     fun exp(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
         if (x.signum() == 0) return BigDecimal.ONE
+        if (mc.precision > HighPrecisionAgmMath.AGM_THRESHOLD_PRECISION) {
+            return HighPrecisionAgmMath.expNewton(x, mc, context)
+        }
 
         val m = when {
             mc.precision <= 150 -> 6
@@ -223,6 +226,9 @@ internal object BigDecimalMath {
     fun ln(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
         require(x.signum() > 0)
         if (x.compareTo(BigDecimal.ONE) == 0) return BigDecimal.ZERO
+        if (mc.precision > HighPrecisionAgmMath.AGM_THRESHOLD_PRECISION) {
+            return HighPrecisionAgmMath.lnAgm(x, mc, context)
+        }
 
         val rootSteps = when {
             mc.precision <= 150 -> 5
@@ -307,6 +313,9 @@ internal object BigDecimalMath {
      * serie di Taylor alternata e formule di duplicazione.
      */
     fun sinCosReduced(r: BigDecimal, mc: MathContext, context: ExecutionContext): Pair<BigDecimal, BigDecimal>? {
+        if (mc.precision > HighPrecisionAgmMath.AGM_THRESHOLD_PRECISION) {
+            return HighPrecisionAgmMath.sinCosNewton(r, mc, context)
+        }
         val halving = when {
             mc.precision <= 200 -> 0
             mc.precision <= 1_000 -> 6
@@ -362,6 +371,9 @@ internal object BigDecimalMath {
      */
     fun atan(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
         if (x.signum() == 0) return BigDecimal.ZERO
+        if (mc.precision > HighPrecisionAgmMath.AGM_THRESHOLD_PRECISION) {
+            return HighPrecisionAgmMath.atanAgm(x, mc, context)
+        }
         val negative = x.signum() < 0
         var t = x.abs()
 
@@ -415,6 +427,14 @@ internal object BigDecimalMath {
      */
     fun sinhSmall(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
         if (x.signum() == 0) return BigDecimal.ZERO
+        val xExp = x.abs().precision() - x.abs().scale() - 1
+        if (mc.precision > HighPrecisionAgmMath.AGM_THRESHOLD_PRECISION && xExp > -(mc.precision / 4).coerceAtLeast(32)) {
+            val cancelGuard = (-xExp).coerceAtLeast(0) + 16
+            val extMc = MathContext(mc.precision + cancelGuard, RoundingMode.HALF_EVEN)
+            val ePos = HighPrecisionAgmMath.expNewton(x, extMc, context) ?: return null
+            val eNeg = BigDecimal.ONE.divide(ePos, extMc)
+            return ePos.subtract(eNeg, extMc).divide(MathConstants.TWO, mc)
+        }
         val workMc = MathContext(mc.precision + 10, RoundingMode.HALF_EVEN)
         val x2 = x.multiply(x, workMc)
         val tol = x.abs().multiply(tolerance(workMc.precision - 2), workMc)
@@ -439,6 +459,14 @@ internal object BigDecimalMath {
      */
     fun atanhSmall(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
         if (x.signum() == 0) return BigDecimal.ZERO
+        val xExp = x.abs().precision() - x.abs().scale() - 1
+        if (mc.precision > HighPrecisionAgmMath.AGM_THRESHOLD_PRECISION && xExp > -(mc.precision / 4).coerceAtLeast(32)) {
+            val cancelGuard = (-xExp).coerceAtLeast(0) + 16
+            val extMc = MathContext(mc.precision + cancelGuard, RoundingMode.HALF_EVEN)
+            val ratio = BigDecimal.ONE.add(x, extMc).divide(BigDecimal.ONE.subtract(x, extMc), extMc)
+            val lnRatio = HighPrecisionAgmMath.lnAgm(ratio, extMc, context) ?: return null
+            return lnRatio.divide(MathConstants.TWO, mc)
+        }
         val workMc = MathContext(mc.precision + 10, RoundingMode.HALF_EVEN)
         val x2 = x.multiply(x, workMc)
         val tol = x.abs().multiply(tolerance(workMc.precision - 2), workMc)

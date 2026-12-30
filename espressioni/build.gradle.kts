@@ -26,7 +26,11 @@ dependencies {
 }
 
 tasks.test {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        if (!project.hasProperty("includeExtreme100k")) {
+            excludeTags("extreme-100k")
+        }
+    }
     testLogging {
         events("passed", "skipped", "failed")
     }

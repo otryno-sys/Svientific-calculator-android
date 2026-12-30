@@ -698,10 +698,7 @@ object ScientificFunctions {
         context: ExecutionContext,
     ): MathResult<NumericValue> {
         val workMc = workContext(context)
-        val maxTrigPiDigits = minOf(
-            context.budget.maxAdaptiveWorkingPrecision + 256,
-            MathConstants.PI_MAX_SIGNIFICANT_DIGITS,
-        )
+        val maxTrigPiDigits = context.budget.maxAdaptiveWorkingPrecision + 256
         var piDigitsUsed = if (workMc.precision + 256 <= MathConstants.PI_DIGITS) {
             MathConstants.PI_DIGITS
         } else {
@@ -719,11 +716,11 @@ object ScientificFunctions {
         var remainingDigits = piDigitsUsed - intDigits - cancelDigits
 
         // Precisione adattiva: in caso di cancellazione severa entro 1e200, attinge alla risorsa
-        // offline pi_100000.txt (fino al tetto adattivo di 5.000 cifre di lavoro + margine quoziente)
+        // offline pi_100000.txt (e oltre 100.001 cifre a piExtended per le cifre di guardia)
         // senza modificare il limite 1e200 né rimuovere PRECISION_LIMIT.
         if (remainingDigits < workMc.precision + 8) {
             val adaptiveDigits = minOf(maxTrigPiDigits, intDigits + cancelDigits + workMc.precision + 32)
-            if (adaptiveDigits > piDigitsUsed && adaptiveDigits <= MathConstants.PI_MAX_SIGNIFICANT_DIGITS) {
+            if (adaptiveDigits > piDigitsUsed) {
                 piDigitsUsed = adaptiveDigits
                 mcPi = MathContext(piDigitsUsed, RoundingMode.HALF_EVEN)
                 halfPi = MathConstants.halfPi(mcPi)

@@ -75,6 +75,34 @@ internal object MathConstants {
         return BigDecimal(pi100kString.substring(0, sliceDigits + 1)).round(mc)
     }
 
+    /**
+     * Restituisce π con precisione arbitraria (usando `PI_360` fino a 360 cifre, `pi_100000.txt`
+     * fino a 100.001 cifre, e Gauss-Legendre in cache oltre 100.001 cifre per le cifre di guardia
+     * interne durante valutazioni trascendenti a 100.000 cifre).
+     */
+    fun piExtended(
+        mc: MathContext,
+        context: io.github.otrynosys.calcolatrice.kernel.ExecutionContext? = null,
+    ): BigDecimal? {
+        val p = mc.precision
+        if (p == 0 || p <= PI_MAX_SIGNIFICANT_DIGITS) return pi(mc)
+        if (context?.checkpoint() != null) return null
+        val target = p + 16
+        cachedPiExtended?.let { (cachedPrec, cachedVal) ->
+            if (cachedPrec >= target) return cachedVal.round(mc)
+        }
+        val computed = synchronized(constLock) {
+            cachedPiExtended?.let { (cachedPrec, cachedVal) ->
+                if (cachedPrec >= target) return@synchronized cachedVal
+            }
+            val workMc = MathContext(target + 16, java.math.RoundingMode.HALF_EVEN)
+            val valPi = HighPrecisionAgmMath.piGaussLegendre(workMc, context) ?: return@synchronized null
+            cachedPiExtended = Pair(target, valPi)
+            valPi
+        } ?: return null
+        return computed.round(mc)
+    }
+
     /** Restituisce π troncato esattamente a [decimalPlaces] cifre decimali (`0..100_000`). */
     fun piWithDecimalPlaces(decimalPlaces: Int): BigDecimal {
         require(decimalPlaces in 0..PI_AVAILABLE_DECIMAL_PLACES) {
@@ -87,12 +115,19 @@ internal object MathConstants {
     fun halfPi(mc: MathContext): BigDecimal {
         val p = mc.precision
         if (p in 1..PI_DIGITS) return PI_360.divide(TWO, mc)
+        if (p > PI_MAX_SIGNIFICANT_DIGITS) {
+            val extPi = piExtended(MathContext(p + 8, mc.roundingMode)) ?: pi(MathContext(PI_MAX_SIGNIFICANT_DIGITS, mc.roundingMode))
+            return extPi.divide(TWO, mc)
+        }
         val extPrec = if (p == 0) PI_MAX_SIGNIFICANT_DIGITS else minOf(p + 4, PI_MAX_SIGNIFICANT_DIGITS)
         val extPi = pi(MathContext(extPrec, mc.roundingMode))
         return extPi.divide(TWO, mc)
     }
 
     private const val FAST_CONST_DIGITS: Int = 130
+
+    @Volatile
+    private var cachedPiExtended: Pair<Int, BigDecimal>? = null
 
     @Volatile
     private var cachedE: Pair<Int, BigDecimal>? = null
@@ -118,7 +153,12 @@ internal object MathConstants {
                 if (cachedPrec >= target) return@synchronized cachedVal
             }
             val workMc = MathContext(target + 16, java.math.RoundingMode.HALF_EVEN)
-            val valE = computeE(workMc, context) ?: return@synchronized null
+            val valE = if (target > HighPrecisionAgmMath.AGM_THRESHOLD_PRECISION) {
+                val ctx = context ?: io.github.otrynosys.calcolatrice.kernel.ExecutionContext()
+                HighPrecisionAgmMath.expNewton(BigDecimal.ONE, workMc, ctx)
+            } else {
+                computeE(workMc, context)
+            } ?: return@synchronized null
             cachedE = Pair(target, valE)
             valE
         } ?: return null
@@ -139,7 +179,11 @@ internal object MathConstants {
             }
             val workMc = MathContext(target + 16, java.math.RoundingMode.HALF_EVEN)
             val ctx = context ?: io.github.otrynosys.calcolatrice.kernel.ExecutionContext()
-            val valLn2 = BigDecimalMath.lnDirect(TWO, workMc, ctx) ?: return@synchronized null
+            val valLn2 = if (target > HighPrecisionAgmMath.AGM_THRESHOLD_PRECISION) {
+                HighPrecisionAgmMath.ln2Agm(workMc, ctx)
+            } else {
+                BigDecimalMath.lnDirect(TWO, workMc, ctx)
+            } ?: return@synchronized null
             cachedLn2 = Pair(target, valLn2)
             valLn2
         } ?: return null
@@ -161,7 +205,11 @@ internal object MathConstants {
             val workMc = MathContext(target + 16, java.math.RoundingMode.HALF_EVEN)
             val ctx = context ?: io.github.otrynosys.calcolatrice.kernel.ExecutionContext()
             val ln2Val = ln2(workMc, ctx) ?: return@synchronized null
-            val ln125 = BigDecimalMath.lnDirect(BigDecimal("1.25"), workMc, ctx) ?: return@synchronized null
+            val ln125 = if (target > HighPrecisionAgmMath.AGM_THRESHOLD_PRECISION) {
+                HighPrecisionAgmMath.lnAgm(BigDecimal("1.25"), workMc, ctx)
+            } else {
+                BigDecimalMath.lnDirect(BigDecimal("1.25"), workMc, ctx)
+            } ?: return@synchronized null
             val valLn10 = ln125.add(THREE.multiply(ln2Val, workMc), workMc)
             cachedLn10 = Pair(target, valLn10)
             valLn10
