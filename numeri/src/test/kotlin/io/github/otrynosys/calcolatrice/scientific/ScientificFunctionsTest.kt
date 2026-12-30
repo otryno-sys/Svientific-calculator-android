@@ -157,32 +157,26 @@ class ScientificFunctionsTest {
 
     @Test
     fun `confine trigonometrico 10^99, 10^100, 10^100+1, 10^100+10^-50 e 10^101 contro riferimenti Python`() {
-        val tol = BigDecimal("1e-32")
-
         // 10^99 (entro limite): riferimenti Python 3.12 decimal a 300 cifre
         val x99 = ExactInteger.of(java.math.BigInteger.TEN.pow(99))
-        assertApproxClose(
-            BigDecimal("-0.272511601934365965027706279670516291"),
+        assertApproxNear(
+            "-0.272511601934365965027706279670516291",
             ScientificFunctions.sin(x99, AngleUnit.RADIANS),
-            tol,
         )
-        assertApproxClose(
-            BigDecimal("0.962152496650695007709222715085387807"),
+        assertApproxNear(
+            "0.962152496650695007709222715085387807",
             ScientificFunctions.cos(x99, AngleUnit.RADIANS),
-            tol,
         )
 
         // 10^100 (esattamente sul limite): riferimenti Python 3.12 decimal a 300 cifre
         val x100 = ExactInteger.of(java.math.BigInteger.TEN.pow(100))
-        assertApproxClose(
-            BigDecimal("-0.372376123661276688262086695553164296"),
+        assertApproxNear(
+            "-0.372376123661276688262086695553164296",
             ScientificFunctions.sin(x100, AngleUnit.RADIANS),
-            tol,
         )
-        assertApproxClose(
-            BigDecimal("-0.928081905074655343456194643776955928"),
+        assertApproxNear(
+            "-0.928081905074655343456194643776955928",
             ScientificFunctions.cos(x100, AngleUnit.RADIANS),
-            tol,
         )
 
         // 10^100 + 1 (appena oltre il limite): confronto esatto senza arrotondamento
