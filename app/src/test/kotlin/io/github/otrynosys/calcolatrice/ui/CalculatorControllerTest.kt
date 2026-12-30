@@ -341,7 +341,7 @@ class CalculatorControllerTest {
             uiExecutor = directExecutor,
             onStateChanged = {},
         )
-        val invalidExpr = "sin(10^101) + cos(10^101) + ln(e^10) + sqrt(144) + 10!"
+        val invalidExpr = "sin(10^201) + cos(10^201) + ln(e^10) + sqrt(144) + 10!"
         controller.replaceExpression(invalidExpr)
         controller.evaluate()
 
@@ -351,14 +351,16 @@ class CalculatorControllerTest {
         val err = controller.state.errorMessage
         assertNotNull(err)
         assertTrue(err!!.contains("sin"), "Atteso nome funzione in: $err")
-        assertTrue(err.contains("1E+101"), "Atteso valore argomento in: $err")
-        assertTrue(err.contains("1e100"), "Atteso limite in: $err")
+        assertTrue(err.contains("1E+201"), "Atteso valore argomento in: $err")
+        assertTrue(err.contains("1e200"), "Atteso limite in: $err")
 
-        // Correzione immediata dell'espressione e nuovo calcolo senza perdere il resto.
-        controller.replaceExpression(invalidExpr.replace("10^101", "10^100"))
+        // Correzione immediata dell'espressione con 10^100 + 1 e verifica a 10 e 34 cifre.
+        controller.replaceExpression(invalidExpr.replace("10^201", "10^100 + 1"))
         controller.evaluate()
         assertNull(controller.state.errorMessage)
-        assertTrue(controller.state.result.startsWith("≈3628820.7"))
+        assertEquals("≈3628820.83", controller.state.result)
+        controller.togglePrecisionMode()
+        assertEquals("≈3628820.829749237239883014099437954", controller.state.result)
     }
 
     @Test

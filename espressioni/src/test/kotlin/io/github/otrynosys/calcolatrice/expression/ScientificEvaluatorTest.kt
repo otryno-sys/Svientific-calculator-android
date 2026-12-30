@@ -136,14 +136,36 @@ class ScientificEvaluatorTest {
     }
 
     @Test
-    fun `Incarico 008 Test 2 — errore strutturato con funzione responsabile e valore oltre limite`() {
-        val expr = "sin(10^101) + cos(10^101) + ln(e^10) + sqrt(144) + 10!"
+    fun `Incarico 010 Fase A — espressione completa con 10^100+1 contro riferimento 600 cifre`() {
+        val expr = "sqrt(144) + sin(10^100 + 1) + cos(10^100 + 1) + ln(e^10) + 10!"
+        val res = ScientificEvaluator.evaluate(expr)
+        assertTrue(res is MathResult.Success, "Atteso Success, ottenuto $res")
+        val value = (res as MathResult.Success).value
+        assertTrue(value is ApproxDecimal)
+
+        val ref = BigDecimal("3628820.8297492372398830140994379539149369")
+        val diff = (value as ApproxDecimal).value.subtract(ref).abs()
+        assertTrue(diff <= BigDecimal("1e-26"), "Scarto eccessivo: ottenuto=${value.value}, ref=$ref, diff=$diff")
+
+        assertEquals(
+            "≈3628820.83",
+            ExactResultFormatter.format(value, DisplayMode.DEC, approxSignificantDigits = 10),
+        )
+        assertEquals(
+            "≈3628820.829749237239883014099437954",
+            ExactResultFormatter.format(value, DisplayMode.DEC, approxSignificantDigits = 34),
+        )
+    }
+
+    @Test
+    fun `Incarico 008 Test 2 aggiornato a 1e200 — errore strutturato con funzione responsabile e valore oltre limite`() {
+        val expr = "sin(10^201) + cos(10^201) + ln(e^10) + sqrt(144) + 10!"
         assertEquals(
             MathResult.Failure(
                 MathError.TrigArgumentRangeExceeded(
-                    limit = "1e100",
+                    limit = "1e200",
                     functionName = "sin",
-                    argumentValue = "1E+101",
+                    argumentValue = "1E+201",
                 ),
             ),
             ScientificEvaluator.evaluate(expr),
@@ -168,7 +190,7 @@ class ScientificEvaluatorTest {
         )
 
         // sin(x)^2 + cos(x)^2 = 1 (restituisce ExactInteger(1) anche con argomento ApproxDecimal)
-        assertEquals(MathResult.Success(ExactInteger.ONE), ScientificEvaluator.evaluate("sin(10^100)^2 + cos(10^100)^2"))
+        assertEquals(MathResult.Success(ExactInteger.ONE), ScientificEvaluator.evaluate("sin(10^200)^2 + cos(10^200)^2"))
         assertEquals(MathResult.Success(ExactInteger.ONE), ScientificEvaluator.evaluate("cos(π/7)^2 + sin(π/7)^2"))
         assertEquals(MathResult.Success(ExactInteger.ONE), ScientificEvaluator.evaluate("sin^2(sqrt(2)) + cos^2(sqrt(2))"))
 
@@ -176,22 +198,22 @@ class ScientificEvaluatorTest {
         assertEquals(
             MathResult.Failure(
                 MathError.TrigArgumentRangeExceeded(
-                    limit = "1e100",
+                    limit = "1e200",
                     functionName = "sin",
-                    argumentValue = "1E+101",
+                    argumentValue = "1E+201",
                 ),
             ),
-            ScientificEvaluator.evaluate("sin(10^101)^2 + cos(10^101)^2"),
+            ScientificEvaluator.evaluate("sin(10^201)^2 + cos(10^201)^2"),
         )
         assertEquals(
             MathResult.Failure(
                 MathError.TrigArgumentRangeExceeded(
-                    limit = "1e100",
+                    limit = "1e200",
                     functionName = "cos",
-                    argumentValue = ">1e100",
+                    argumentValue = ">1e200",
                 ),
             ),
-            ScientificEvaluator.evaluate("cos(10^100 + 1)^2 + sin(10^100 + 1)^2"),
+            ScientificEvaluator.evaluate("cos(10^200 + 1)^2 + sin(10^200 + 1)^2"),
         )
         assertEquals(
             MathResult.Failure(MathError.DivisionByZero()),

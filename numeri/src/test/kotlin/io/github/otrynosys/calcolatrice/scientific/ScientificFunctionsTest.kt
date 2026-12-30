@@ -136,17 +136,30 @@ class ScientificFunctionsTest {
             MathResult.Failure(MathError.DomainError(DomainErrorKind.TRIG_OUT_OF_DOMAIN)),
             ScientificFunctions.acos(ExactNumber.of(-3, 2)),
         )
-        // D9: |x| > 1e100 in radianti -> TrigArgumentRangeExceeded strutturato
-        val hugeRad = ExactInteger.of(java.math.BigInteger.TEN.pow(101))
+        // Limite |x| > 1e200 in radianti -> TrigArgumentRangeExceeded strutturato
+        val hugeRad = ExactInteger.of(java.math.BigInteger.TEN.pow(201))
         assertEquals(
             MathResult.Failure(
                 MathError.TrigArgumentRangeExceeded(
-                    limit = "1e100",
+                    limit = "1e200",
                     functionName = "sin",
-                    argumentValue = "1E+101",
+                    argumentValue = "1E+201",
                 ),
             ),
             ScientificFunctions.sin(hugeRad, AngleUnit.RADIANS),
+        )
+        // ApproxDecimal con perdita di fase in RADIANS e DEGREES -> PRECISION_LIMIT
+        val approxHuge = (ApproxDecimal.of(
+            BigDecimal("1.414213562373095048801688724209698E+40"),
+            ComputationBudget(),
+        ) as MathResult.Success).value
+        assertEquals(
+            MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT)),
+            ScientificFunctions.sin(approxHuge, AngleUnit.RADIANS),
+        )
+        assertEquals(
+            MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT)),
+            ScientificFunctions.cos(approxHuge, AngleUnit.DEGREES),
         )
         // Overflow esponenziale
         assertEquals(
@@ -156,80 +169,79 @@ class ScientificFunctionsTest {
     }
 
     @Test
-    fun `confine trigonometrico 10^99, 10^100, 10^100+1, 10^100+10^-50 e 10^101 contro riferimenti Python`() {
-        // 10^99 (entro limite): riferimenti Python 3.12 decimal a 300 cifre
-        val x99 = ExactInteger.of(java.math.BigInteger.TEN.pow(99))
-        assertApproxNear(
-            "-0.272511601934365965027706279670516291",
-            ScientificFunctions.sin(x99, AngleUnit.RADIANS),
+    fun `confine trigonometrico fino a +-10^200 e superamento oltre 1e200 contro riferimenti Python 600 cifre`() {
+        // Positivi e negativi: 10^99, 10^100, 10^100+1, 10^101, 10^150, 10^200 (tolleranza <= 1e-32)
+        val cases = listOf(
+            Triple(java.math.BigInteger.TEN.pow(99), "-0.272511601934365965027706279670516291", "0.962152496650695007709222715085387807"),
+            Triple(java.math.BigInteger.TEN.pow(100), "-0.372376123661276688262086695553164296", "-0.928081905074655343456194643776955928"),
+            Triple(java.math.BigInteger.TEN.pow(100).add(java.math.BigInteger.ONE), "-0.982149672909986290989084240088569272", "-0.188101089850130694911477805996493786"),
+            Triple(java.math.BigInteger.TEN.pow(101), "-0.624184244188170970900772212866746152", "-0.781277178283892888430888933632561289"),
+            Triple(java.math.BigInteger.TEN.pow(150), "-0.950743876833045976871927200457330308", "-0.309977548645817091588371813826610961"),
+            Triple(java.math.BigInteger.TEN.pow(200), "0.969171481070262959066135349480150478", "-0.246387175559266734332146730544044268"),
         )
-        assertApproxNear(
-            "0.962152496650695007709222715085387807",
-            ScientificFunctions.cos(x99, AngleUnit.RADIANS),
-        )
+        for ((bigInt, expSin, expCos) in cases) {
+            val pos = ExactInteger.of(bigInt)
+            assertApproxNear(expSin, ScientificFunctions.sin(pos, AngleUnit.RADIANS))
+            assertApproxNear(expCos, ScientificFunctions.cos(pos, AngleUnit.RADIANS))
 
-        // 10^100 (esattamente sul limite): riferimenti Python 3.12 decimal a 300 cifre
-        val x100 = ExactInteger.of(java.math.BigInteger.TEN.pow(100))
-        assertApproxNear(
-            "-0.372376123661276688262086695553164296",
-            ScientificFunctions.sin(x100, AngleUnit.RADIANS),
-        )
-        assertApproxNear(
-            "-0.928081905074655343456194643776955928",
-            ScientificFunctions.cos(x100, AngleUnit.RADIANS),
-        )
+            val neg = ExactInteger.of(bigInt.negate())
+            val negSin = if (expSin.startsWith("-")) expSin.substring(1) else "-$expSin"
+            assertApproxNear(negSin, ScientificFunctions.sin(neg, AngleUnit.RADIANS))
+            assertApproxNear(expCos, ScientificFunctions.cos(neg, AngleUnit.RADIANS))
+        }
 
-        // 10^100 + 1 (appena oltre il limite): confronto esatto senza arrotondamento
-        val x100Plus1 = ExactInteger.of(java.math.BigInteger.TEN.pow(100).add(java.math.BigInteger.ONE))
+        // 10^200 + 1 (appena oltre il limite): confronto esatto senza arrotondamento
+        val pow200 = java.math.BigInteger.TEN.pow(200)
+        val x200Plus1 = ExactInteger.of(pow200.add(java.math.BigInteger.ONE))
         assertEquals(
             MathResult.Failure(
                 MathError.TrigArgumentRangeExceeded(
-                    limit = "1e100",
+                    limit = "1e200",
                     functionName = "sin",
-                    argumentValue = ">1e100",
+                    argumentValue = ">1e200",
                 ),
             ),
-            ScientificFunctions.sin(x100Plus1, AngleUnit.RADIANS),
+            ScientificFunctions.sin(x200Plus1, AngleUnit.RADIANS),
         )
         assertEquals(
             MathResult.Failure(
                 MathError.TrigArgumentRangeExceeded(
-                    limit = "1e100",
+                    limit = "1e200",
                     functionName = "cos",
-                    argumentValue = ">1e100",
+                    argumentValue = ">1e200",
                 ),
             ),
-            ScientificFunctions.cos(x100Plus1, AngleUnit.RADIANS),
+            ScientificFunctions.cos(x200Plus1, AngleUnit.RADIANS),
         )
 
-        // 10^100 + 10^-50 (razionale appena oltre il limite)
+        // 10^200 + 10^-50 (razionale appena oltre il limite)
         val pow50 = java.math.BigInteger.TEN.pow(50)
-        val x100PlusTiny = ExactNumber.of(
-            java.math.BigInteger.TEN.pow(150).add(java.math.BigInteger.ONE),
+        val x200PlusTiny = ExactNumber.of(
+            java.math.BigInteger.TEN.pow(250).add(java.math.BigInteger.ONE),
             pow50,
         )
         assertEquals(
             MathResult.Failure(
                 MathError.TrigArgumentRangeExceeded(
-                    limit = "1e100",
+                    limit = "1e200",
                     functionName = "sin",
-                    argumentValue = ">1e100",
+                    argumentValue = ">1e200",
                 ),
             ),
-            ScientificFunctions.sin(x100PlusTiny, AngleUnit.RADIANS),
+            ScientificFunctions.sin(x200PlusTiny, AngleUnit.RADIANS),
         )
 
-        // 10^101 (oltre il limite)
-        val x101 = ExactInteger.of(java.math.BigInteger.TEN.pow(101))
+        // 10^201 (oltre il limite)
+        val x201 = ExactInteger.of(java.math.BigInteger.TEN.pow(201))
         assertEquals(
             MathResult.Failure(
                 MathError.TrigArgumentRangeExceeded(
-                    limit = "1e100",
+                    limit = "1e200",
                     functionName = "cos",
-                    argumentValue = "1E+101",
+                    argumentValue = "1E+201",
                 ),
             ),
-            ScientificFunctions.cos(x101, AngleUnit.RADIANS),
+            ScientificFunctions.cos(x201, AngleUnit.RADIANS),
         )
     }
 
@@ -277,7 +289,7 @@ class ScientificFunctionsTest {
     }
 
     @Test
-    fun `casi limite formatter -0_0, 0, soglie piana-scientifica e residui vicino a +-10^100`() {
+    fun `casi limite formatter -0_0, 0, soglie piana-scientifica e residui vicino a +-10^100 e +-10^200`() {
         val budget = ComputationBudget()
         val fmt = io.github.otrynosys.calcolatrice.number.ExactResultFormatter
         val dec = io.github.otrynosys.calcolatrice.number.DisplayMode.DEC
@@ -314,17 +326,15 @@ class ScientificFunctionsTest {
         assertApproxNear("0.579758316381131617643226533214025896", ScientificFunctions.sin(xMinus1, AngleUnit.RADIANS))
         assertApproxNear("-0.814788496842533788981287787507083772", ScientificFunctions.cos(xMinus1, AngleUnit.RADIANS))
 
-        val negPow100 = ExactInteger.of(pow100.negate())
-        assertApproxNear("0.372376123661276688262086695553164296", ScientificFunctions.sin(negPow100, AngleUnit.RADIANS))
-        assertApproxNear("-0.928081905074655343456194643776955928", ScientificFunctions.cos(negPow100, AngleUnit.RADIANS))
-
-        val negBeyond = ExactInteger.of(pow100.add(java.math.BigInteger.ONE).negate())
+        // Oltre il limite negativo -10^200 - 1
+        val pow200 = java.math.BigInteger.TEN.pow(200)
+        val negBeyond = ExactInteger.of(pow200.add(java.math.BigInteger.ONE).negate())
         assertEquals(
             MathResult.Failure(
                 MathError.TrigArgumentRangeExceeded(
-                    limit = "1e100",
+                    limit = "1e200",
                     functionName = "sin",
-                    argumentValue = "<-1e100",
+                    argumentValue = "<-1e200",
                 ),
             ),
             ScientificFunctions.sin(negBeyond, AngleUnit.RADIANS),

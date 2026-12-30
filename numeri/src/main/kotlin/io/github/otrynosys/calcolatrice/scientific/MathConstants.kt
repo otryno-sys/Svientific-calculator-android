@@ -5,17 +5,19 @@ import java.math.MathContext
 
 /**
  * Costanti matematiche ad alta precisione verificate contro fonte indipendente (Python 3.12
- * `decimal` a 300 cifre / formula di Machin).
+ * `decimal` a 450 cifre con verifica incrociata formule di Machin e Störmer).
  *
- * `PI_260` ha 260 cifre significative (>= 250 cifre come richiesto da D9, v2.5 §7.6).
+ * `PI_360` ha 360 cifre significative per supportare `|x| <= 1e200` (Incarico 010)
+ * mantenendo margine per 100 cifre di precisione massima + cifre di guardia + cancellazione.
  */
 internal object MathConstants {
-    const val PI_DIGITS: Int = 260
+    const val PI_DIGITS: Int = 360
 
-    val PI_260: BigDecimal = BigDecimal(
-        "3.1415926535897932384626433832795028841971693993751058209749445923078164062862089986280348253421170679" +
-            "8214808651328230664709384460955058223172535940812848111745028410270193852110555964462294895493038196" +
-            "442881097566593344612847564823378678316527120190914564856692",
+    val PI_360: BigDecimal = BigDecimal(
+        "3.14159265358979323846264338327950288419716939937510582097494459230781640628620899862803482534211706" +
+            "7982148086513282306647093844609550582231725359408128481117450284102701938521105559644622948954930381" +
+            "9644288109756659334461284756482337867831652712019091456485669234603486104543266482133936072602491412" +
+            "7372458700660631558817488152092096282925409171536436789259036",
     )
 
     val E_130: BigDecimal = BigDecimal(
@@ -33,11 +35,12 @@ internal object MathConstants {
             "419677840422862486334095254650",
     )
 
-    val TRIG_MAX_ABS_RAD: BigDecimal = BigDecimal.ONE.scaleByPowerOfTen(100)
+    const val TRIG_MAX_LIMIT_LABEL: String = "1e200"
+    val TRIG_MAX_ABS_RAD: BigDecimal = BigDecimal.ONE.scaleByPowerOfTen(200)
 
-    fun pi(mc: MathContext): BigDecimal = PI_260.round(mc)
+    fun pi(mc: MathContext): BigDecimal = PI_360.round(mc)
 
-    fun halfPi(mc: MathContext): BigDecimal = PI_260.divide(TWO, mc)
+    fun halfPi(mc: MathContext): BigDecimal = PI_360.divide(TWO, mc)
 
     fun e(mc: MathContext): BigDecimal = E_130.round(mc)
 

@@ -301,11 +301,12 @@ object ScientificFunctions {
         return ApproxDecimal.of(out, context.budget, approxProvenanceFor(x, context))
     }
 
-    private val TRIG_MAX_EXACT_INT: BigInteger = BigInteger.TEN.pow(100)
+    private val TRIG_MAX_EXACT_INT: BigInteger = BigInteger.TEN.pow(200)
 
     /**
      * Verifica che l'argomento [x] rientri nei limiti trigonometrici applicabili per [fn] in [unit]
-     * (confronto esatto per [ExactNumber] senza conversioni preventive a [BigDecimal]).
+     * (confronto esatto per [ExactNumber] senza conversioni preventive a [BigDecimal], e controllo
+     * di perdita di fase per [ApproxDecimal] grandi sia in radianti sia in gradi).
      * Restituisce `null` se l'argomento è valido entro i limiti, altrimenti l'errore strutturato.
      */
     fun checkTrigRange(
@@ -323,14 +324,21 @@ object ScientificFunctions {
                     is ApproxDecimal -> x.value.abs().compareTo(MathConstants.TRIG_MAX_ABS_RAD) > 0
                 }
                 if (exceeds) {
-                    MathError.TrigArgumentRangeExceeded(
-                        limit = "1e100",
+                    return MathError.TrigArgumentRangeExceeded(
+                        limit = MathConstants.TRIG_MAX_LIMIT_LABEL,
                         functionName = fn,
                         argumentValue = formatCompactTrigArg(x),
                     )
-                } else {
-                    null
                 }
+                // Un ApproxDecimal con esponente >= precision - 2 non conserva cifre di fase
+                // affidabili modulo pi/2: restituire PRECISION_LIMIT invece di rumore numerico.
+                if (x is ApproxDecimal && x.signum != 0) {
+                    val exp = x.value.precision() - x.value.scale() - 1
+                    if (exp >= x.precision - 2) {
+                        return MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT)
+                    }
+                }
+                null
             }
 
             AngleUnit.DEGREES -> {
@@ -353,10 +361,11 @@ object ScientificFunctions {
             is ApproxDecimal -> x.value.round(mc)
         }
         val stripped = ApproxDecimal.stripTrailingZerosSafe(raw)
-        // Se x supera di pochissimo 1e100 (es. 10^100 + 1), l'arrotondamento a 10 cifre darebbe
-        // "1E+100": segnaliamo esplicitamente che supera il limite.
+        // Se x supera di pochissimo 1e200 (es. 10^200 + 1), l'arrotondamento a 10 cifre darebbe
+        // "1E+200": segnaliamo esplicitamente che supera il limite.
         if (stripped.abs().compareTo(MathConstants.TRIG_MAX_ABS_RAD) == 0) {
-            return if (stripped.signum() < 0) "<-1e100" else ">1e100"
+            val lim = MathConstants.TRIG_MAX_LIMIT_LABEL
+            return if (stripped.signum() < 0) "<-$lim" else ">$lim"
         }
         return stripped.toString()
     }
@@ -410,18 +419,18 @@ object ScientificFunctions {
         context: ExecutionContext,
     ): MathResult<NumericValue> {
         val workMc = workContext(context)
-        val mc260 = MathContext(MathConstants.PI_DIGITS, RoundingMode.HALF_EVEN)
-        val halfPi260 = MathConstants.PI_260.divide(MathConstants.TWO, mc260)
+        val mcPi = MathContext(MathConstants.PI_DIGITS, RoundingMode.HALF_EVEN)
+        val halfPi = MathConstants.PI_360.divide(MathConstants.TWO, mcPi)
 
-        val qBd = xRad.divide(halfPi260, mc260).setScale(0, RoundingMode.HALF_EVEN)
+        val qBd = xRad.divide(halfPi, mcPi).setScale(0, RoundingMode.HALF_EVEN)
         val q = qBd.toBigInteger()
-        val r = xRad.subtract(BigDecimal(q).multiply(halfPi260, mc260), mc260)
+        val r = xRad.subtract(BigDecimal(q).multiply(halfPi, mcPi), mcPi)
 
-        // Verifica cifre affidabili del resto ridotto (v2.5 §7.6).
+        // Verifica cifre affidabili del resto ridotto (Incarico 010: PI_360 + margine guardia).
         val intDigits = if (q.signum() == 0) 0 else q.abs().toString().length
         val cancelDigits = if (r.signum() == 0) 0 else maxOf(0, -(r.precision() - r.scale() - 1))
         val remainingDigits = MathConstants.PI_DIGITS - intDigits - cancelDigits
-        if (remainingDigits < context.budget.decimalPrecision + 8) {
+        if (remainingDigits < workMc.precision + 8) {
             return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
         }
 
