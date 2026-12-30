@@ -869,7 +869,22 @@ class CalculatorController(
         return if (targetPrecision == budget.decimalPrecision) {
             budget
         } else {
-            budget.copy(decimalPrecision = targetPrecision)
+            ComputationBudget(
+                maxInputChars = budget.maxInputChars,
+                maxTokens = budget.maxTokens,
+                maxParserRecursionDepth = budget.maxParserRecursionDepth,
+                maxAstHeight = budget.maxAstHeight,
+                maxAstNodes = budget.maxAstNodes,
+                maxAbsExponent = budget.maxAbsExponent,
+                maxDecimalScale = budget.maxDecimalScale,
+                maxExactIntegerBits = budget.maxExactIntegerBits,
+                maxExactRationalBits = budget.maxExactRationalBits,
+                decimalPrecision = targetPrecision,
+                maxIterations = budget.maxIterations,
+                timeoutMillis = budget.timeoutMillis,
+                maxTraceSteps = budget.maxTraceSteps,
+                maxAdaptiveWorkingPrecision = maxOf(budget.maxAdaptiveWorkingPrecision, targetPrecision),
+            )
         }
     }
 
