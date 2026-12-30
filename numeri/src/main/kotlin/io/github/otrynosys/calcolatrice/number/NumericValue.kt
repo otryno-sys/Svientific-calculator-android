@@ -42,8 +42,9 @@ class ApproxDecimal private constructor(
 
     /**
      * Finalizza il valore alla precisione richiesta `budget.decimalPrecision` verificando prima
-     * che l'incertezza accumulata garantisca almeno `p` cifre significative affidabili.
-     * In caso contrario restituisce `NumericalError(PRECISION_LIMIT)` senza approssimazioni silenziose.
+     * che `value - absError` e `value + absError` si arrotondino esattamente allo stesso valore
+     * con `HALF_EVEN` a `p` cifre significative.
+     * In caso contrario restituisce `NumericalError(PRECISION_LIMIT)` (attivando retry adattivo o errore).
      */
     fun finalizeForOutput(budget: ComputationBudget): MathResult<ApproxDecimal> {
         val p = budget.decimalPrecision
@@ -53,17 +54,17 @@ class ApproxDecimal private constructor(
             }
             return ofWorking(BigDecimal.ZERO, BigDecimal.ZERO, p, p, budget, provenance)
         }
-        val preDigits = computeEffectiveDigits(value, absError, workingPrecision)
-        if (preDigits < p) {
+        val mc = MathContext(p, RoundingMode.HALF_EVEN)
+        val boundPrec = maxOf(p + 32, workingPrecision + 8)
+        val low = value.subtract(absError, MathContext(boundPrec, RoundingMode.FLOOR)).round(mc)
+        val high = value.add(absError, MathContext(boundPrec, RoundingMode.CEILING)).round(mc)
+        if (low.compareTo(high) != 0) {
             return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
         }
-        val mc = MathContext(p, RoundingMode.HALF_EVEN)
-        val rounded = value.round(mc)
-        val normalized = stripTrailingZerosSafe(rounded)
+        val normalized = stripTrailingZerosSafe(low)
         val finalRoundErr = if (normalized.compareTo(value) == 0) BigDecimal.ZERO else halfUlp(normalized, p)
         val totalErr = absError.add(finalRoundErr, ERROR_MC)
-        val finalDigits = preDigits.coerceAtMost(p)
-        return checkExponentAndBuild(normalized, totalErr, p, workingPrecision, finalDigits, budget, provenance)
+        return checkExponentAndBuild(normalized, totalErr, p, workingPrecision, p, budget, provenance)
     }
 
     override fun equals(other: Any?): Boolean =
@@ -129,6 +130,32 @@ class ApproxDecimal private constructor(
             val cleanErr = if (absError.signum() <= 0) BigDecimal.ZERO else absError.round(ERROR_MC)
             val eff = computeEffectiveDigits(normalized, cleanErr, workingPrecision)
             return checkExponentAndBuild(normalized, cleanErr, targetPrecision, workingPrecision, eff, budget, provenance)
+        }
+
+        /**
+         * Ripristina un [ApproxDecimal] serializzato conservando esattamente valore, errore assoluto,
+         * precisione target, precisione di lavoro e cifre affidabili (Audit Incarico 013 Difetto 4).
+         */
+        fun restore(
+            value: BigDecimal,
+            absError: BigDecimal,
+            precision: Int,
+            workingPrecision: Int,
+            effectiveDigits: Int,
+            reason: ApproxReason = ApproxReason.APPROXIMATE_INPUT,
+        ): ApproxDecimal {
+            val normalized = stripTrailingZerosSafe(value)
+            val cleanErr = if (absError.signum() <= 0) BigDecimal.ZERO else absError.round(ERROR_MC)
+            val safePrec = precision.coerceIn(1, ComputationBudget.MAX_DECIMAL_PRECISION)
+            val safeWork = workingPrecision.coerceIn(safePrec, ComputationBudget.MAX_ADAPTIVE_WORKING_PRECISION)
+            val safeEff = effectiveDigits.coerceIn(0, safeWork)
+            return ApproxDecimal(
+                value = normalized,
+                precision = safePrec,
+                provenance = Provenance.approximate(reason, safeEff),
+                workingPrecision = safeWork,
+                absError = cleanErr,
+            )
         }
 
         private fun checkExponentAndBuild(

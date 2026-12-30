@@ -176,7 +176,7 @@ internal object BigDecimalMath {
             else -> 20
         }
         val workMc = MathContext(mc.precision + m + 12, RoundingMode.HALF_EVEN)
-        val ln2 = MathConstants.ln2(workMc)
+        val ln2 = MathConstants.ln2(workMc, context) ?: return null
         val kBd = x.divide(ln2, workMc).setScale(0, RoundingMode.HALF_EVEN)
         val k = kBd.toInt()
         val r = x.subtract(kBd.multiply(ln2, workMc), workMc)
@@ -259,7 +259,8 @@ internal object BigDecimalMath {
 
         val lnM = sum.multiply(BigDecimal.valueOf(2L shl rootSteps), workMc)
         val total = if (exp10 != 0) {
-            lnM.add(BigDecimal.valueOf(exp10.toLong()).multiply(MathConstants.ln10(workMc), workMc), workMc)
+            val ln10 = MathConstants.ln10(workMc, context) ?: return null
+            lnM.add(BigDecimal.valueOf(exp10.toLong()).multiply(ln10, workMc), workMc)
         } else {
             lnM
         }
@@ -268,15 +269,10 @@ internal object BigDecimalMath {
 
     /**
      * Calcolo diretto di `ln(x)` per `x in [1, 10)` senza dipendere da `MathConstants.ln10`,
-     * usato per inizializzare le costanti `ln2` e `ln10` oltre 130 cifre.
+     * rispettando il [CancellationToken] e la scadenza temporale del [context] del chiamante.
      */
-    fun lnDirect(x: BigDecimal, mc: MathContext): BigDecimal {
-        val ctx = ExecutionContext(
-            budget = io.github.otrynosys.calcolatrice.kernel.ComputationBudget(
-                maxIterations = 2_000,
-                timeoutMillis = 60_000,
-            ),
-        )
+    fun lnDirect(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
+        if (context.checkpoint() != null) return null
         val rootSteps = when {
             mc.precision <= 150 -> 5
             mc.precision <= 600 -> 8
@@ -286,22 +282,24 @@ internal object BigDecimalMath {
         val workMc = MathContext(mc.precision + rootSteps + 12, RoundingMode.HALF_EVEN)
         var m = x
         repeat(rootSteps) {
-            m = sqrt(m, workMc, ctx) ?: error("lnDirect sqrt non convergente")
+            m = sqrt(m, workMc, context) ?: return null
         }
         val t = m.subtract(BigDecimal.ONE, workMc).divide(m.add(BigDecimal.ONE, workMc), workMc)
         val t2 = t.multiply(t, workMc)
         var term = t
         var sum = t
         val tol = tolerance(workMc.precision - 2)
-        var k = 1L
-        while (true) {
+        val maxIter = context.budget.maxIterations.coerceAtLeast(2_000)
+        for (k in 1..maxIter) {
+            if (context.checkpoint() != null) return null
             term = term.multiply(t2, workMc)
             val add = term.divide(BigDecimal.valueOf(2L * k + 1L), workMc)
             sum = sum.add(add, workMc)
-            if (add.abs().compareTo(tol) <= 0) break
-            k++
+            if (add.abs().compareTo(tol) <= 0) {
+                return sum.multiply(BigDecimal.valueOf(2L shl rootSteps), workMc).round(mc)
+            }
         }
-        return sum.multiply(BigDecimal.valueOf(2L shl rootSteps), workMc).round(mc)
+        return null
     }
 
     /**

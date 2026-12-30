@@ -36,7 +36,14 @@ object ScientificFunctions {
     private val FOUR_BIG = BigInteger.valueOf(4L)
     private val TEN_BIG = BigInteger.TEN
     private val DEG_360 = ExactInteger.of(360L)
+    private val DEG_315 = ExactInteger.of(315L)
+    private val DEG_270 = ExactInteger.of(270L)
+    private val DEG_225 = ExactInteger.of(225L)
     private val DEG_180 = ExactInteger.of(180L)
+    private val DEG_135 = ExactInteger.of(135L)
+    private val DEG_90 = ExactInteger.of(90L)
+    private val DEG_45 = ExactInteger.of(45L)
+    private val NINETY: BigDecimal = BigDecimal.valueOf(90L)
 
     fun pi(context: ExecutionContext = ExecutionContext()): MathResult<ApproxDecimal> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
@@ -56,7 +63,9 @@ object ScientificFunctions {
     fun e(context: ExecutionContext = ExecutionContext()): MathResult<ApproxDecimal> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
         val mc = workContext(context)
-        val raw = MathConstants.e(mc)
+        val raw = MathConstants.e(mc, context)
+            ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
         val err = ApproxDecimal.halfUlp(raw, mc.precision)
         return ApproxDecimal.ofWorking(
             raw = raw,
@@ -193,7 +202,7 @@ object ScientificFunctions {
 
         // Controllo preventivo di overflow/underflow rispetto a maxAbsExponent.
         val maxArg = BigDecimal.valueOf(context.budget.maxAbsExponent.toLong())
-            .multiply(MathConstants.ln10(MathContext.DECIMAL64))
+            .multiply(MathConstants.LN10_130.round(MathContext.DECIMAL64))
         if (bd.compareTo(maxArg) > 0) {
             return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.OVERFLOW))
         }
@@ -273,7 +282,9 @@ object ScientificFunctions {
         val lnVal = BigDecimalMath.ln(bd, workMc, context)
             ?: return context.checkpoint()?.let { MathResult.Failure(it) }
                 ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
-        val ln10 = MathConstants.ln10(workMc)
+        val ln10 = MathConstants.ln10(workMc, context)
+            ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
         val res = lnVal.divide(ln10, workMc)
         val errMc = ApproxDecimal.ERROR_MC
         val propErr = if (errX.signum() == 0) {
@@ -578,20 +589,7 @@ object ScientificFunctions {
                 exactTrigDegrees(fn, x, context)?.let { return it }
             }
             checkTrigRange(fn, x, unit, context)?.let { return MathResult.Failure(it) }
-            val (reducedDeg, errDeg) = if (x is ExactNumber) {
-                when (val m = ExactArithmetic.mod(x, DEG_360, context)) {
-                    is MathResult.Failure -> return m
-                    is MathResult.Success -> m.value.toBigDecimalWithError(workMc)
-                }
-            } else {
-                val (bd, errX) = x.toBigDecimalWithError(workMc)
-                Pair(bd.remainder(BigDecimal.valueOf(360L), workMc), errX)
-            }
-            val rad = reducedDeg.multiply(MathConstants.pi(workMc), workMc)
-                .divide(MathConstants.ONE_EIGHTY, workMc)
-            val errRad = errDeg.multiply(DEG_TO_RAD_UPPER, ApproxDecimal.ERROR_MC)
-                .add(ApproxDecimal.halfUlp(rad, workMc.precision), ApproxDecimal.ERROR_MC)
-            return trigRadians(fn, rad, errRad, approxProvenanceFor(x, context), context)
+            return trigDegrees(fn, x, workMc, context)
         }
 
         // RADIANS
@@ -608,6 +606,82 @@ object ScientificFunctions {
             .coerceAtMost(MathConstants.PI_MAX_SIGNIFICANT_DIGITS)
         val (bd, errRad) = x.toBigDecimalWithError(MathContext(initialPiDigits, RoundingMode.HALF_EVEN))
         return trigRadians(fn, bd, errRad, approxProvenanceFor(x, context), context)
+    }
+
+    /**
+     * Riduzione in gradi prima della conversione in radianti (Audit Incarico 013 Difetto 2):
+     * porta l'angolo in `[-45°, +45°]` con quadrante `q90 ∈ {0, 1, 2, 3}` evitando qualsiasi
+     * perdita di cifre vicino a multipli di 90°/180°/270°/360°, e propaga esplicitamente
+     * errori di resto, conversione `remDeg * π / 180` e serie.
+     */
+    private fun trigDegrees(
+        fn: String,
+        x: NumericValue,
+        workMc: MathContext,
+        context: ExecutionContext,
+    ): MathResult<NumericValue> {
+        val errMc = ApproxDecimal.ERROR_MC
+        val quad: Int
+        val remBd: BigDecimal
+        val errRemDeg: BigDecimal
+
+        if (x is ExactNumber) {
+            val m = when (val modRes = ExactArithmetic.mod(x, DEG_360, context)) {
+                is MathResult.Failure -> return modRes
+                is MathResult.Success -> modRes.value
+            }
+            val (q90, offset) = when {
+                m <= DEG_45 -> Pair(0, ExactInteger.ZERO)
+                m <= DEG_135 -> Pair(1, DEG_90)
+                m <= DEG_225 -> Pair(2, DEG_180)
+                m <= DEG_315 -> Pair(3, DEG_270)
+                else -> Pair(0, DEG_360)
+            }
+            quad = q90
+            val remExact = if (offset.signum == 0) {
+                m
+            } else {
+                when (val subRes = ExactArithmetic.subtract(m, offset, context)) {
+                    is MathResult.Failure -> return subRes
+                    is MathResult.Success -> subRes.value
+                }
+            }
+            val pair = remExact.toBigDecimalWithError(workMc)
+            remBd = pair.first
+            errRemDeg = pair.second
+        } else {
+            val (bd, errX) = x.toBigDecimalWithError(workMc)
+            val q90Bd = bd.divide(NINETY, workMc).setScale(0, RoundingMode.HALF_EVEN)
+            quad = q90Bd.toBigInteger().mod(FOUR_BIG).toInt()
+            val qMul90 = q90Bd.multiply(NINETY, workMc)
+            remBd = bd.subtract(qMul90, workMc)
+            errRemDeg = errX
+                .add(ApproxDecimal.halfUlp(qMul90, workMc.precision), errMc)
+                .add(ApproxDecimal.halfUlp(remBd, workMc.precision), errMc)
+        }
+
+        // Conversione in radianti con propagazione completa di tutti e 3 gli arrotondamenti:
+        // pi(workMc), remBd * pi, (remBd * pi) / 180.
+        val piVal = MathConstants.pi(workMc)
+        val piErr = ApproxDecimal.halfUlp(piVal, workMc.precision)
+        val prod = remBd.multiply(piVal, workMc)
+        val prodErr = remBd.abs().multiply(piErr, errMc)
+            .add(piVal.abs().multiply(errRemDeg, errMc), errMc)
+            .add(errRemDeg.multiply(piErr, errMc), errMc)
+            .add(ApproxDecimal.halfUlp(prod, workMc.precision), errMc)
+        val r = prod.divide(MathConstants.ONE_EIGHTY, workMc)
+        val errR = prodErr.divide(MathConstants.ONE_EIGHTY, errMc)
+            .add(ApproxDecimal.halfUlp(r, workMc.precision), errMc)
+
+        return evalReducedTrig(
+            fn = fn,
+            r = r,
+            quad = quad,
+            baseTrigErr = errR,
+            workMc = workMc,
+            provenance = approxProvenanceFor(x, context),
+            context = context,
+        )
     }
 
     private fun trigRadians(
@@ -670,11 +744,48 @@ object ScientificFunctions {
             return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
         }
 
-        val (sinR, cosR) = BigDecimalMath.sinCosReduced(r.round(workMc), workMc, context)
+        val errMc = ApproxDecimal.ERROR_MC
+        // Bound conservativo per q != 0: include |q| * halfUlp(pi/2, piDigitsUsed) + arrotondamenti
+        // di q * halfPi e xRad - q * halfPi (<= 10 * 10^(intDigits - piDigitsUsed)).
+        val reductionErr = if (q.signum() == 0) {
+            BigDecimal.ZERO
+        } else {
+            TEN.scaleByPowerOfTen(intDigits - piDigitsUsed)
+        }
+        val rRounded = r.round(workMc)
+        val rRoundErr = if (rRounded.compareTo(r) == 0) BigDecimal.ZERO else ApproxDecimal.halfUlp(rRounded, workMc.precision)
+        val baseTrigErr = inputErrRad
+            .add(reductionErr, errMc)
+            .add(rRoundErr, errMc)
+
+        return evalReducedTrig(
+            fn = fn,
+            r = rRounded,
+            quad = q.mod(FOUR_BIG).toInt(),
+            baseTrigErr = baseTrigErr,
+            workMc = workMc,
+            provenance = provenance,
+            context = context,
+        )
+    }
+
+    /**
+     * Valuta `sin`/`cos`/`tan` su un argomento ridotto `|r| <= pi/4` con quadrante `quad ∈ {0..3}`
+     * e somma gli errori di riduzione/conversione, serie di Taylor/halving e arrotondamento finale.
+     */
+    private fun evalReducedTrig(
+        fn: String,
+        r: BigDecimal,
+        quad: Int,
+        baseTrigErr: BigDecimal,
+        workMc: MathContext,
+        provenance: Provenance,
+        context: ExecutionContext,
+    ): MathResult<NumericValue> {
+        val (sinR, cosR) = BigDecimalMath.sinCosReduced(r, workMc, context)
             ?: return context.checkpoint()?.let { MathResult.Failure(it) }
                 ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
 
-        val quad = q.mod(FOUR_BIG).toInt()
         val sinVal = when (quad) {
             0 -> sinR
             1 -> cosR
@@ -689,13 +800,6 @@ object ScientificFunctions {
         }
 
         val errMc = ApproxDecimal.ERROR_MC
-        val reductionErr = if (q.signum() == 0) {
-            BigDecimal.ZERO
-        } else {
-            BigDecimal.ONE.scaleByPowerOfTen(intDigits - piDigitsUsed)
-        }
-        val baseTrigErr = inputErrRad.add(reductionErr, errMc)
-
         val out: BigDecimal
         val totalErr: BigDecimal
         when (fn) {

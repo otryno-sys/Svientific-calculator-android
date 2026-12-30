@@ -150,17 +150,36 @@ data class CalculatorSessionSnapshot(
         private fun encodeNumeric(value: NumericValue?): Pair<String?, String?> = when (value) {
             null -> Pair(null, null)
             is ExactNumber -> Pair(value.numerator.toString(), value.denominator.toString())
-            is ApproxDecimal -> Pair(value.value.toString(), APPROX_MARKER)
+            is ApproxDecimal -> Pair(
+                value.value.toString(),
+                "$APPROX_MARKER|${value.absError}|${value.precision}|${value.effectiveDigits}|${value.workingPrecision}",
+            )
         }
 
         private fun decodeNumeric(num: String?, den: String?): NumericValue? {
             if (num == null || den == null) return null
             return try {
-                if (den == APPROX_MARKER) {
-                    val res = ApproxDecimal.of(BigDecimal(num), ComputationBudget(), ApproxReason.APPROXIMATE_INPUT)
-                    (res as? MathResult.Success)?.value
-                } else {
-                    ExactNumber.of(BigInteger(num), BigInteger(den))
+                when {
+                    den == APPROX_MARKER -> {
+                        val res = ApproxDecimal.of(BigDecimal(num), ComputationBudget(), ApproxReason.APPROXIMATE_INPUT)
+                        (res as? MathResult.Success)?.value
+                    }
+                    den.startsWith("$APPROX_MARKER|") -> {
+                        val parts = den.split('|')
+                        if (parts.size >= 5) {
+                            ApproxDecimal.restore(
+                                value = BigDecimal(num),
+                                absError = BigDecimal(parts[1]),
+                                precision = parts[2].toInt(),
+                                effectiveDigits = parts[3].toInt(),
+                                workingPrecision = parts[4].toInt(),
+                            )
+                        } else {
+                            val res = ApproxDecimal.of(BigDecimal(num), ComputationBudget(), ApproxReason.APPROXIMATE_INPUT)
+                            (res as? MathResult.Success)?.value
+                        }
+                    }
+                    else -> ExactNumber.of(BigInteger(num), BigInteger(den))
                 }
             } catch (_: IllegalArgumentException) {
                 null
@@ -559,11 +578,12 @@ class CalculatorController(
         }
         val current = state.memory ?: ExactInteger.ZERO
         val ctx = ExecutionContext(budget = budget)
-        val outcome = if (subtract) {
-            NumericArithmetic.subtract(current, value, ctx)
+        val op = if (subtract) {
+            io.github.otrynosys.calcolatrice.expression.BinaryOp.SUB
         } else {
-            NumericArithmetic.add(current, value, ctx)
+            io.github.otrynosys.calcolatrice.expression.BinaryOp.ADD
         }
+        val outcome = ScientificEvaluator.evaluateBinaryOp(op, current, value, ctx)
         when (outcome) {
             is MathResult.Success -> {
                 val msg = if (subtract) "Sottratto da M." else "Aggiunto a M."

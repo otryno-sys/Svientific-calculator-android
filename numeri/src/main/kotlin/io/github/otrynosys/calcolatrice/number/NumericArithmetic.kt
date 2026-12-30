@@ -399,7 +399,7 @@ object NumericArithmetic {
             .add(ApproxDecimal.halfUlp(prod, mc.precision), errMc)
 
         val maxArg = BigDecimal.valueOf(context.budget.maxAbsExponent.toLong())
-            .multiply(io.github.otrynosys.calcolatrice.scientific.MathConstants.ln10(MathContext.DECIMAL64))
+            .multiply(io.github.otrynosys.calcolatrice.scientific.MathConstants.LN10_130.round(MathContext.DECIMAL64))
         if (prod.compareTo(maxArg) > 0) {
             return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.OVERFLOW))
         }

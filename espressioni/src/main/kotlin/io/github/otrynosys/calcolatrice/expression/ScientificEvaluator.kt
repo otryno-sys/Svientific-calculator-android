@@ -140,6 +140,78 @@ object ScientificEvaluator {
         }
     }
 
+    /**
+     * Esegue un'operazione binaria (`+` / `-`) tra due [NumericValue] con la stessa
+     * finalizzazione (`finalizeForOutput`) e precisione adattiva di `=` (Audit Incarico 013 Difetto 3).
+     */
+    fun evaluateBinaryOp(
+        op: BinaryOp,
+        left: NumericValue,
+        right: NumericValue,
+        context: ExecutionContext = ExecutionContext(),
+    ): MathResult<NumericValue> {
+        val budget = context.budget
+        val maxAdaptive = budget.maxAdaptiveWorkingPrecision
+        var currentW = context.workingPrecision
+        var attemptCtx = context
+        var retries = 0
+
+        while (true) {
+            val stepRes = when (op) {
+                BinaryOp.ADD -> NumericArithmetic.add(left, right, attemptCtx)
+                BinaryOp.SUB -> NumericArithmetic.subtract(left, right, attemptCtx)
+                BinaryOp.MUL -> NumericArithmetic.multiply(left, right, attemptCtx)
+                BinaryOp.DIV -> NumericArithmetic.divide(left, right, attemptCtx)
+                BinaryOp.MOD -> NumericArithmetic.mod(left, right, attemptCtx)
+                BinaryOp.POW -> NumericArithmetic.pow(left, right, attemptCtx)
+            }
+            when (stepRes) {
+                is MathResult.Success -> {
+                    val value = stepRes.value
+                    if (value !is ApproxDecimal) return stepRes
+                    when (val finalized = value.finalizeForOutput(budget)) {
+                        is MathResult.Success -> return finalized
+                        is MathResult.Failure -> {
+                            val err = finalized.error
+                            val canRetry = err is MathError.NumericalError &&
+                                err.kind == io.github.otrynosys.calcolatrice.kernel.NumericalErrorKind.PRECISION_LIMIT &&
+                                currentW < maxAdaptive &&
+                                retries < MAX_ADAPTIVE_RETRIES
+                            if (canRetry) {
+                                val nextW = chooseNextWorkingPrecision(currentW, attemptCtx.suggestedWorkingPrecision, maxAdaptive)
+                                if (nextW > currentW) {
+                                    retries++
+                                    currentW = nextW
+                                    attemptCtx = attemptCtx.withWorkingPrecision(currentW, null)
+                                    continue
+                                }
+                            }
+                            return finalized
+                        }
+                    }
+                }
+
+                is MathResult.Failure -> {
+                    val err = stepRes.error
+                    val canRetry = err is MathError.NumericalError &&
+                        err.kind == io.github.otrynosys.calcolatrice.kernel.NumericalErrorKind.PRECISION_LIMIT &&
+                        currentW < maxAdaptive &&
+                        retries < MAX_ADAPTIVE_RETRIES
+                    if (canRetry) {
+                        val nextW = chooseNextWorkingPrecision(currentW, attemptCtx.suggestedWorkingPrecision, maxAdaptive)
+                        if (nextW > currentW) {
+                            retries++
+                            currentW = nextW
+                            attemptCtx = attemptCtx.withWorkingPrecision(currentW, null)
+                            continue
+                        }
+                    }
+                    return stepRes
+                }
+            }
+        }
+    }
+
     private fun chooseNextWorkingPrecision(
         currentW: Int,
         suggestedW: Int,

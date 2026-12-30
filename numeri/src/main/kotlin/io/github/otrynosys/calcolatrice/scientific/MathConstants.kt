@@ -105,9 +105,10 @@ internal object MathConstants {
 
     private val constLock = Any()
 
-    fun e(mc: MathContext): BigDecimal {
+    fun e(mc: MathContext, context: io.github.otrynosys.calcolatrice.kernel.ExecutionContext? = null): BigDecimal? {
         val p = mc.precision
         if (p in 1..FAST_CONST_DIGITS) return E_130.round(mc)
+        if (context?.checkpoint() != null) return null
         val target = if (p == 0) FAST_CONST_DIGITS else p + 12
         cachedE?.let { (cachedPrec, cachedVal) ->
             if (cachedPrec >= target) return cachedVal.round(mc)
@@ -117,16 +118,17 @@ internal object MathConstants {
                 if (cachedPrec >= target) return@synchronized cachedVal
             }
             val workMc = MathContext(target + 16, java.math.RoundingMode.HALF_EVEN)
-            val valE = computeE(workMc)
+            val valE = computeE(workMc, context) ?: return@synchronized null
             cachedE = Pair(target, valE)
             valE
-        }
+        } ?: return null
         return computed.round(mc)
     }
 
-    fun ln2(mc: MathContext): BigDecimal {
+    fun ln2(mc: MathContext, context: io.github.otrynosys.calcolatrice.kernel.ExecutionContext? = null): BigDecimal? {
         val p = mc.precision
         if (p in 1..FAST_CONST_DIGITS) return LN2_130.round(mc)
+        if (context?.checkpoint() != null) return null
         val target = if (p == 0) FAST_CONST_DIGITS else p + 12
         cachedLn2?.let { (cachedPrec, cachedVal) ->
             if (cachedPrec >= target) return@ln2 cachedVal.round(mc)
@@ -136,16 +138,18 @@ internal object MathConstants {
                 if (cachedPrec >= target) return@synchronized cachedVal
             }
             val workMc = MathContext(target + 16, java.math.RoundingMode.HALF_EVEN)
-            val valLn2 = BigDecimalMath.lnDirect(TWO, workMc)
+            val ctx = context ?: io.github.otrynosys.calcolatrice.kernel.ExecutionContext()
+            val valLn2 = BigDecimalMath.lnDirect(TWO, workMc, ctx) ?: return@synchronized null
             cachedLn2 = Pair(target, valLn2)
             valLn2
-        }
+        } ?: return null
         return computed.round(mc)
     }
 
-    fun ln10(mc: MathContext): BigDecimal {
+    fun ln10(mc: MathContext, context: io.github.otrynosys.calcolatrice.kernel.ExecutionContext? = null): BigDecimal? {
         val p = mc.precision
         if (p in 1..FAST_CONST_DIGITS) return LN10_130.round(mc)
+        if (context?.checkpoint() != null) return null
         val target = if (p == 0) FAST_CONST_DIGITS else p + 12
         cachedLn10?.let { (cachedPrec, cachedVal) ->
             if (cachedPrec >= target) return@ln10 cachedVal.round(mc)
@@ -155,17 +159,21 @@ internal object MathConstants {
                 if (cachedPrec >= target) return@synchronized cachedVal
             }
             val workMc = MathContext(target + 16, java.math.RoundingMode.HALF_EVEN)
-            val ln2Val = ln2(workMc)
-            val ln125 = BigDecimalMath.lnDirect(BigDecimal("1.25"), workMc)
+            val ctx = context ?: io.github.otrynosys.calcolatrice.kernel.ExecutionContext()
+            val ln2Val = ln2(workMc, ctx) ?: return@synchronized null
+            val ln125 = BigDecimalMath.lnDirect(BigDecimal("1.25"), workMc, ctx) ?: return@synchronized null
             val valLn10 = ln125.add(THREE.multiply(ln2Val, workMc), workMc)
             cachedLn10 = Pair(target, valLn10)
             valLn10
-        }
+        } ?: return null
         return computed.round(mc)
     }
 
-    /** Calcola `e = exp(1/2^m)^(2^m)` via serie di Taylor senza dipendere da `ln2`. */
-    private fun computeE(workMc: MathContext): BigDecimal {
+    /** Calcola `e = exp(1/2^m)^(2^m)` via serie di Taylor rispettando il [context] del chiamante. */
+    private fun computeE(
+        workMc: MathContext,
+        context: io.github.otrynosys.calcolatrice.kernel.ExecutionContext?,
+    ): BigDecimal? {
         val m = when {
             workMc.precision <= 300 -> 8
             workMc.precision <= 1_500 -> 14
@@ -177,13 +185,17 @@ internal object MathConstants {
         var term = BigDecimal.ONE
         var n = 1L
         while (true) {
+            if (context?.checkpoint() != null) return null
             term = term.multiply(x, workMc).divide(BigDecimal.valueOf(n), workMc)
             sum = sum.add(term, workMc)
             if (term.abs().compareTo(tol) <= 0) break
             n++
         }
         var res = sum
-        repeat(m) { res = res.multiply(res, workMc) }
+        repeat(m) {
+            if (context?.checkpoint() != null) return null
+            res = res.multiply(res, workMc)
+        }
         return res
     }
 
