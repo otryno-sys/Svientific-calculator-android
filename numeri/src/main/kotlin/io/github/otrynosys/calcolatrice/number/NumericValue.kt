@@ -62,10 +62,7 @@ class ApproxDecimal private constructor(
         val normalized = stripTrailingZerosSafe(rounded)
         val finalRoundErr = if (normalized.compareTo(value) == 0) BigDecimal.ZERO else halfUlp(normalized, p)
         val totalErr = absError.add(finalRoundErr, ERROR_MC)
-        val finalDigits = computeEffectiveDigits(normalized, totalErr, p).coerceAtMost(p)
-        if (finalDigits < p) {
-            return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
-        }
+        val finalDigits = preDigits.coerceAtMost(p)
         return checkExponentAndBuild(normalized, totalErr, p, workingPrecision, finalDigits, budget, provenance)
     }
 
