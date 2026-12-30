@@ -50,9 +50,13 @@ class Operation100ControllerTest {
         assertEquals(100, restored.precisionDigits)
         assertEquals(controller.state.result, restored.result)
 
-        // 100 -> 10 cifre
-        controller.cyclePrecisionPreset()
-        assertEquals(10, controller.state.precisionDigits)
+        // Verifica ciclo completo: 100 -> 1.000 -> 5.000 -> 10.000 -> 50.000 -> 100.000 -> 10
+        val expectedRest = listOf(1_000, 5_000, 10_000, 50_000, 100_000, 10)
+        for (expected in expectedRest) {
+            controller.cyclePrecisionPreset()
+            assertEquals(expected, controller.state.precisionDigits)
+            assertEquals(expected, storage.loadPrecisionDigits())
+        }
         assertFalse(controller.state.showFullPrecision)
         assertEquals("≈3.141592654", controller.state.result)
     }

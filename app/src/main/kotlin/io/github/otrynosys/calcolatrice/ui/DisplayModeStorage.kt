@@ -48,16 +48,18 @@ class SharedPreferencesDisplayModeStorage(context: Context) : DisplayModeStorage
 
     override fun loadPrecisionDigits(): Int {
         val raw = prefs.getInt(KEY_PRECISION_DIGITS, ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS)
-        return when (raw) {
-            10, 34, 100 -> raw
-            else -> ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
+        return if (raw in io.github.otrynosys.calcolatrice.kernel.ComputationBudget.PRECISION_PRESETS) {
+            raw
+        } else {
+            ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
         }
     }
 
     override fun savePrecisionDigits(digits: Int) {
-        val sanitized = when (digits) {
-            10, 34, 100 -> digits
-            else -> ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
+        val sanitized = if (digits in io.github.otrynosys.calcolatrice.kernel.ComputationBudget.PRECISION_PRESETS) {
+            digits
+        } else {
+            ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
         }
         prefs.edit().putInt(KEY_PRECISION_DIGITS, sanitized).apply()
     }

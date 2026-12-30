@@ -180,22 +180,31 @@ class CalculatorViewModel(
             return snapshot.toUiState()
         }
 
+        private const val MAX_BINDER_FIELD_CHARS = 20_000
+
         private fun saveToHandle(handle: SavedStateHandle, snapshot: CalculatorSessionSnapshot) {
             handle[KEY_HAS_STATE] = true
             handle[KEY_EXPRESSION] = snapshot.expression
-            handle[KEY_LAST_RES_NUM] = snapshot.lastResultNum
-            handle[KEY_LAST_RES_DEN] = snapshot.lastResultDen
+            // Evita TransactionTooLargeException su Android Binder (~1 MB) per risultati 50k–100k cifre;
+            // il ViewModel mantiene comunque il valore integrale in memoria durante le rotazioni.
+            val saveLast = (snapshot.lastResultNum?.length ?: 0) <= MAX_BINDER_FIELD_CHARS
+            val saveAns = (snapshot.ansNum?.length ?: 0) <= MAX_BINDER_FIELD_CHARS
+            val saveMem = (snapshot.memoryNum?.length ?: 0) <= MAX_BINDER_FIELD_CHARS
+            handle[KEY_LAST_RES_NUM] = if (saveLast) snapshot.lastResultNum else null
+            handle[KEY_LAST_RES_DEN] = if (saveLast) snapshot.lastResultDen else null
             handle[KEY_IS_EDITING] = snapshot.isEditing
-            handle[KEY_ANS_NUM] = snapshot.ansNum
-            handle[KEY_ANS_DEN] = snapshot.ansDen
-            handle[KEY_MEM_NUM] = snapshot.memoryNum
-            handle[KEY_MEM_DEN] = snapshot.memoryDen
+            handle[KEY_ANS_NUM] = if (saveAns) snapshot.ansNum else null
+            handle[KEY_ANS_DEN] = if (saveAns) snapshot.ansDen else null
+            handle[KEY_MEM_NUM] = if (saveMem) snapshot.memoryNum else null
+            handle[KEY_MEM_DEN] = if (saveMem) snapshot.memoryDen else null
             handle[KEY_DISPLAY_MODE] = snapshot.displayMode
             handle[KEY_SHOW_FULL_PRECISION] = snapshot.showFullPrecision
             handle[KEY_PRECISION_DIGITS] = snapshot.precisionDigits
             handle[KEY_ANGLE_UNIT] = snapshot.angleUnit
-            handle[KEY_HISTORY_EXPRS] = ArrayList(snapshot.historyExpressions)
-            handle[KEY_HISTORY_RESULTS] = ArrayList(snapshot.historyResults)
+            val safeHistory = snapshot.historyExpressions.zip(snapshot.historyResults)
+                .filter { (_, r) -> r.length <= MAX_BINDER_FIELD_CHARS }
+            handle[KEY_HISTORY_EXPRS] = ArrayList(safeHistory.map { it.first })
+            handle[KEY_HISTORY_RESULTS] = ArrayList(safeHistory.map { it.second })
             handle[KEY_TRACE_LEVEL] = snapshot.traceLevel
             handle[KEY_ERROR_MSG] = snapshot.errorMessage
         }

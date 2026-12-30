@@ -341,7 +341,18 @@ private fun CalculatorDisplay(
         color = MaterialTheme.colorScheme.onBackground,
         textAlign = TextAlign.End,
     )
-    val precisionLabel = "${state.precisionDigits} cifre"
+    val precisionLabel = when {
+        state.precisionDigits >= 1_000 -> "${state.precisionDigits / 1_000}k cifre"
+        else -> "${state.precisionDigits} cifre"
+    }
+    val precisionSpoken = when (state.precisionDigits) {
+        1_000 -> "1.000 cifre"
+        5_000 -> "5.000 cifre"
+        10_000 -> "10.000 cifre"
+        50_000 -> "50.000 cifre"
+        100_000 -> "100.000 cifre"
+        else -> "${state.precisionDigits} cifre"
+    }
     val memoryBadge = if (state.memory != null) " · M" else ""
     val historyLabel = if (state.history.isEmpty()) "Cron." else "Cron. (${state.history.size})"
     val resultStyle = if (state.result.length > 36) {
@@ -396,7 +407,7 @@ private fun CalculatorDisplay(
                         onClick = onTogglePrecisionMode,
                         contentPadding = actionPadding,
                         modifier = Modifier.semantics {
-                            contentDescription = "Precisione $precisionLabel, tocca per cambiare tra 10, 34 e 100 cifre"
+                            contentDescription = "Precisione $precisionSpoken, tocca per cambiare preset fino a 100.000 cifre"
                         },
                     ) {
                         Text(text = precisionLabel, maxLines = 1)

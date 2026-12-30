@@ -146,8 +146,8 @@ class ApproxDecimal private constructor(
         ): ApproxDecimal {
             val normalized = stripTrailingZerosSafe(value)
             val cleanErr = if (absError.signum() <= 0) BigDecimal.ZERO else absError.round(ERROR_MC)
-            val safePrec = precision.coerceIn(1, ComputationBudget.MAX_DECIMAL_PRECISION)
-            val safeWork = workingPrecision.coerceIn(safePrec, ComputationBudget.MAX_ADAPTIVE_WORKING_PRECISION)
+            val safePrec = precision.coerceIn(1, ComputationBudget.MAX_EXTENDED_DECIMAL_PRECISION)
+            val safeWork = workingPrecision.coerceIn(safePrec, ComputationBudget.MAX_EXTENDED_WORKING_PRECISION)
             val safeEff = effectiveDigits.coerceIn(0, safeWork)
             return ApproxDecimal(
                 value = normalized,

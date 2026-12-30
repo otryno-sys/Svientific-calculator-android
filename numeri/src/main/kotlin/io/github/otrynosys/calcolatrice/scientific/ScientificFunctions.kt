@@ -47,16 +47,22 @@ object ScientificFunctions {
 
     fun pi(context: ExecutionContext = ExecutionContext()): MathResult<ApproxDecimal> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
+        val target = context.budget.decimalPrecision
+        if (target > MathConstants.PI_AVAILABLE_DECIMAL_PLACES) {
+            return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
+        }
         val mc = workContext(context)
-        val raw = MathConstants.pi(mc)
-        val err = ApproxDecimal.halfUlp(raw, mc.precision)
+        val availablePrec = minOf(mc.precision, MathConstants.PI_MAX_SIGNIFICANT_DIGITS)
+        val piMc = MathContext(availablePrec, RoundingMode.HALF_EVEN)
+        val raw = MathConstants.pi(piMc)
+        val err = ApproxDecimal.halfUlp(raw, availablePrec)
         return ApproxDecimal.ofWorking(
             raw = raw,
             absError = err,
-            targetPrecision = context.budget.decimalPrecision,
-            workingPrecision = mc.precision,
+            targetPrecision = target,
+            workingPrecision = availablePrec,
             budget = context.budget,
-            provenance = Provenance.approximate(ApproxReason.IRRATIONAL_RESULT, mc.precision),
+            provenance = Provenance.approximate(ApproxReason.IRRATIONAL_RESULT, availablePrec),
         )
     }
 

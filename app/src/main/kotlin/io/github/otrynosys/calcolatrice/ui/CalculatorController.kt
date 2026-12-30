@@ -92,16 +92,20 @@ data class CalculatorSessionSnapshot(
         val unit = if (angleUnit == AngleUnit.DEGREES.name) AngleUnit.DEGREES else AngleUnit.RADIANS
         val level = TraceLevel.entries.firstOrNull { it.name == traceLevel } ?: TraceLevel.ESSENTIAL
         val lastValue = decodeNumeric(lastResultNum, lastResultDen)
-        val sigDigits = when (precisionDigits) {
-            10, 34, 100 -> precisionDigits
-            else -> if (showFullPrecision) {
-                ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
-            } else {
-                ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
-            }
+        val sigDigits = if (precisionDigits != null && precisionDigits in ComputationBudget.PRECISION_PRESETS) {
+            precisionDigits
+        } else if (showFullPrecision) {
+            ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
+        } else {
+            ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
         }
         val formattedResult = if (lastValue != null) {
-            ExactResultFormatter.format(lastValue, mode, approxSignificantDigits = sigDigits) ?: ""
+            ExactResultFormatter.format(
+                value = lastValue,
+                mode = mode,
+                maxDisplayChars = maxOf(ExactResultFormatter.DEFAULT_MAX_DISPLAY_CHARS, sigDigits + 64),
+                approxSignificantDigits = sigDigits,
+            ) ?: ""
         } else {
             ""
         }
@@ -488,6 +492,7 @@ class CalculatorController(
         val formatted = ExactResultFormatter.format(
             value = last,
             mode = mode,
+            maxDisplayChars = maxDisplayCharsFor(state.precisionDigits),
             approxSignificantDigits = state.precisionDigits,
         )
         if (formatted != null) {
@@ -522,23 +527,23 @@ class CalculatorController(
     }
 
     /**
-     * Cicla la precisione decimale configurata: 10 → 34 → 100 → 10 cifre significative.
-     * Da 10 a 34 riformatta senza ricalcolare; passando a 100 cifre, se l'ultimo risultato
-     * approssimato è stato calcolato a 34 cifre, ricalcola con budget a 100 cifre.
+     * Cicla la precisione decimale configurata sui preset ufficiali:
+     * `10 → 34 → 100 → 1.000 → 5.000 → 10.000 → 50.000 → 100.000 → 10`.
+     * Da 10 a 34 riformatta senza ricalcolare; per preset superiori alla precisione del risultato
+     * memorizzato, ricalcola con il nuovo budget.
      */
     fun cyclePrecisionPreset() {
-        val nextDigits = when (state.precisionDigits) {
-            ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS -> ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
-            ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS -> ComputationBudget.MAX_DECIMAL_PRECISION
-            else -> ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
-        }
+        val presets = ComputationBudget.PRECISION_PRESETS
+        val idx = presets.indexOf(state.precisionDigits)
+        val nextDigits = if (idx < 0) presets.first() else presets[(idx + 1) % presets.size]
         setPrecisionPreset(nextDigits, reevaluateIfNeeded = true)
     }
 
     fun setPrecisionPreset(digits: Int, reevaluateIfNeeded: Boolean = true) {
-        val sanitized = when (digits) {
-            10, 34, 100 -> digits
-            else -> ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
+        val sanitized = if (digits in ComputationBudget.PRECISION_PRESETS) {
+            digits
+        } else {
+            ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
         }
         displayModeStorage.savePrecisionDigits(sanitized)
         val nextFull = sanitized > ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
@@ -567,6 +572,7 @@ class CalculatorController(
         val formatted = ExactResultFormatter.format(
             value = last,
             mode = state.displayMode,
+            maxDisplayChars = maxDisplayCharsFor(sanitized),
             approxSignificantDigits = sanitized,
         )
         if (formatted != null) {
@@ -802,6 +808,7 @@ class CalculatorController(
                         val formatted = ExactResultFormatter.format(
                             value = value,
                             mode = state.displayMode,
+                            maxDisplayChars = maxDisplayCharsFor(state.precisionDigits),
                             approxSignificantDigits = state.precisionDigits,
                         )
                         if (formatted != null) {
@@ -863,12 +870,25 @@ class CalculatorController(
         }
     }
 
+    private fun maxDisplayCharsFor(digits: Int): Int =
+        maxOf(ExactResultFormatter.DEFAULT_MAX_DISPLAY_CHARS, digits + 64)
+
     private fun effectiveBudget(): ComputationBudget {
         val targetPrecision = maxOf(budget.decimalPrecision, state.precisionDigits)
-            .coerceAtMost(ComputationBudget.MAX_DECIMAL_PRECISION)
+            .coerceAtMost(ComputationBudget.MAX_EXTENDED_DECIMAL_PRECISION)
         return if (targetPrecision == budget.decimalPrecision) {
             budget
         } else {
+            val targetWorkingCap = if (targetPrecision <= ComputationBudget.MAX_ADAPTIVE_WORKING_PRECISION - 64) {
+                maxOf(budget.maxAdaptiveWorkingPrecision, ComputationBudget.MAX_ADAPTIVE_WORKING_PRECISION)
+            } else {
+                (targetPrecision + 64).coerceAtMost(ComputationBudget.MAX_EXTENDED_WORKING_PRECISION)
+            }
+            val targetTimeout = if (targetPrecision >= 10_000) {
+                maxOf(budget.timeoutMillis, 30_000L)
+            } else {
+                budget.timeoutMillis
+            }
             ComputationBudget(
                 maxInputChars = budget.maxInputChars,
                 maxTokens = budget.maxTokens,
@@ -881,9 +901,9 @@ class CalculatorController(
                 maxExactRationalBits = budget.maxExactRationalBits,
                 decimalPrecision = targetPrecision,
                 maxIterations = budget.maxIterations,
-                timeoutMillis = budget.timeoutMillis,
+                timeoutMillis = targetTimeout,
                 maxTraceSteps = budget.maxTraceSteps,
-                maxAdaptiveWorkingPrecision = maxOf(budget.maxAdaptiveWorkingPrecision, targetPrecision),
+                maxAdaptiveWorkingPrecision = targetWorkingCap,
             )
         }
     }
