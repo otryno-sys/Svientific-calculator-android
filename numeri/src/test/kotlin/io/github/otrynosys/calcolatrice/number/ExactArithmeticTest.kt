@@ -353,6 +353,19 @@ class ExactArithmeticTest {
             MathResult.Success(ExactNumber.of(1, 105)),
             ExactArithmetic.mod(ExactNumber.of(1, 30), ExactNumber.of(1, 42), budget7),
         )
+        // mod con limite 8 bit:
+        // - mod(127/126, 1/127) = 1/16002 (denominatore 14 bit > 8) -> rifiuto.
+        // - mod(127/2, 1/127) = 1/254 (denominatore 8 bit <= 8, anche se l'intermedio 127*127 ha 14 bit) -> 1/254.
+        assertEquals(
+            MathResult.Failure(
+                MathError.ExactLimitExceeded(ExactResource.RATIONAL_BITS, 8, approximationAvailable = true),
+            ),
+            ExactArithmetic.mod(ExactNumber.of(127, 126), ExactNumber.of(1, 127), budget8),
+        )
+        assertEquals(
+            MathResult.Success(ExactNumber.of(1, 254)),
+            ExactArithmetic.mod(ExactNumber.of(127, 2), ExactNumber.of(1, 127), budget8),
+        )
 
         // Operando intero già oltre maxExactIntegerBits rifiutato prima di operare.
         val intBudget8 = ComputationBudget(maxExactIntegerBits = 8)
