@@ -1,0 +1,228 @@
+package io.github.otrynosys.calcolatrice.expression
+
+import io.github.otrynosys.calcolatrice.kernel.BudgetResource
+import io.github.otrynosys.calcolatrice.kernel.CancellationToken
+import io.github.otrynosys.calcolatrice.kernel.ComputationBudget
+import io.github.otrynosys.calcolatrice.kernel.ExecutionContext
+import io.github.otrynosys.calcolatrice.kernel.MathError
+import io.github.otrynosys.calcolatrice.kernel.MathResult
+import io.github.otrynosys.calcolatrice.kernel.MonotonicClock
+import io.github.otrynosys.calcolatrice.kernel.SyntaxErrorCode
+import io.github.otrynosys.calcolatrice.number.ExactRational
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.util.Random
+import java.util.concurrent.atomic.AtomicReference
+
+class ParserEdgeAndLimitsTest {
+
+    @Test
+    fun `altezza AST esattamente al limite riesce e limite piu uno fallisce`() {
+        val budget = ComputationBudget(maxParserRecursionDepth = 20, maxAstHeight = 20)
+        // 20 addendi in catena sinistra → altezza = 20 (19 Add + foglia 1).
+        val okInput = (1..20).joinToString("+") { "1" }
+        val okRes = ExpressionParser.parse(okInput, budget)
+        assertTrue(okRes is MathResult.Success, "Atteso successo ad altezza 20, ottenuto $okRes")
+        assertEquals(20, (okRes as MathResult.Success).value.height)
+
+        // 21 addendi → altezza prospettica 21 > 20.
+        val failInput = (1..21).joinToString("+") { "1" }
+        val failRes = ExpressionParser.parse(failInput, budget)
+        assertTrue(failRes is MathResult.Failure)
+        assertTrue((failRes as MathResult.Failure).error is MathError.AstHeightExceeded)
+    }
+
+    @Test
+    fun `limiti di caratteri, token e nodi AST`() {
+        val charBudget = ComputationBudget(maxInputChars = 5)
+        assertEquals(
+            MathResult.Failure(MathError.BudgetExceeded(BudgetResource.INPUT_CHARS, 5L, 5)),
+            ExpressionParser.parse("1+2+3+4", charBudget),
+        )
+
+        val tokenBudget = ComputationBudget(maxTokens = 3)
+        val tokRes = ExpressionParser.parse("1+2+3", tokenBudget)
+        assertEquals(
+            MathResult.Failure(MathError.BudgetExceeded(BudgetResource.TOKENS, 3L, 3)),
+            tokRes,
+        )
+
+        val nodeBudget = ComputationBudget(maxAstNodes = 3)
+        val nodeRes = ExpressionParser.parse("1+2+3", nodeBudget)
+        assertEquals(
+            MathResult.Failure(MathError.BudgetExceeded(BudgetResource.AST_NODES, 3L, 4)),
+            nodeRes,
+        )
+    }
+
+    @Test
+    fun `cancellazione e timeout interrompono il parsing`() {
+        val token = CancellationToken()
+        token.cancel()
+        val cancelled = ExpressionParser.parse("1+2", ExecutionContext(cancellation = token))
+        assertEquals(MathResult.Failure(MathError.Cancelled), cancelled)
+
+        var tick = 0L
+        val clock = MonotonicClock {
+            tick += 2_000_000L // +2ms a chiamata
+            tick
+        }
+        val budget = ComputationBudget(timeoutMillis = 1)
+        val timedOut = ExpressionParser.parse("1+2+3+4", ExecutionContext(budget = budget, clock = clock))
+        assertEquals(MathResult.Failure(MathError.TimeoutExceeded(1)), timedOut)
+    }
+
+    @Test
+    fun `annidamento massimo del budget predefinito regge uno stack da 256 KB`() {
+        val budget = ComputationBudget()
+        // 199 parentesi annidate attorno a 1: 1 chiamata top-level + 199 ricorsioni = 200 (limite).
+        val nested = "(".repeat(budget.maxParserRecursionDepth - 1) + "1" + ")".repeat(budget.maxParserRecursionDepth - 1)
+        val resultRef = AtomicReference<MathResult<SyntaxNode>>()
+        val failureRef = AtomicReference<Throwable>()
+
+        val thread = Thread(
+            null,
+            {
+                try {
+                    resultRef.set(ExpressionParser.parse(nested, budget))
+                } catch (t: Throwable) {
+                    failureRef.set(t)
+                }
+            },
+            "parser-stack-256k",
+            256L * 1024L,
+        )
+        thread.start()
+        thread.join()
+
+        assertNull(failureRef.get(), "Errore inatteso su stack 256KB: ${failureRef.get()}")
+        assertEquals(
+            MathResult.Success(SyntaxNode.NumberLiteral(ExactRational.ONE)),
+            resultRef.get(),
+        )
+    }
+
+    @Test
+    fun `albero profondo 100000 nodi supporta equals, hashCode, format e toString iterativi`() {
+        val depth = 100_000
+        var a: SyntaxNode = SyntaxNode.NumberLiteral(ExactRational.ONE)
+        var b: SyntaxNode = SyntaxNode.NumberLiteral(ExactRational.ONE)
+        var c: SyntaxNode = SyntaxNode.NumberLiteral(ExactRational.of(2))
+        repeat(depth - 1) {
+            a = SyntaxNode.Unary(UnaryOp.NEG, a)
+            b = SyntaxNode.Unary(UnaryOp.NEG, b)
+            c = SyntaxNode.Unary(UnaryOp.NEG, c)
+        }
+
+        assertEquals(depth, a.height)
+        assertEquals(depth, a.size)
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+        assertNotEquals(a, c)
+
+        // format con cap restituisce null invece di allocare senza limiti.
+        assertNull(a.format(maxChars = 1_000))
+
+        // toString tronca senza StackOverflowError.
+        val str = a.toString()
+        assertTrue(str.endsWith("…"))
+        assertEquals(SyntaxNode.DEFAULT_MAX_FORMAT_CHARS + 1, str.length)
+    }
+
+    @Test
+    fun `posizioni degli errori sintattici e dettagli`() {
+        val r1 = ExpressionParser.parse("2^-3x") as MathResult.Failure
+        assertEquals(
+            MathError.SyntaxError(SyntaxErrorCode.ParenthesesRequiredInExponent, position = 4, detail = "x"),
+            r1.error,
+        )
+
+        val r2 = ExpressionParser.parse("|x|") as MathResult.Failure
+        assertEquals(
+            MathError.SyntaxError(SyntaxErrorCode.UnsupportedDelimiter, position = 0, detail = "|"),
+            r2.error,
+        )
+
+        val r3 = ExpressionParser.parse("2e") as MathResult.Failure
+        assertEquals(
+            MathError.SyntaxError(SyntaxErrorCode.MalformedScientificLiteral, position = 1, detail = "e"),
+            r3.error,
+        )
+
+        val r4 = ExpressionParser.parse("   ") as MathResult.Failure
+        assertEquals(
+            MathError.SyntaxError(SyntaxErrorCode.EmptyExpression, position = 0),
+            r4.error,
+        )
+
+        val r5 = ExpressionParser.parse("(1+2") as MathResult.Failure
+        assertEquals(
+            MathError.SyntaxError(SyntaxErrorCode.MissingClosingParenthesis, position = 0),
+            r5.error,
+        )
+    }
+
+    @Test
+    fun `casi lessicali e registro nomi MVP`() {
+        // 2ex → 2 * ex (D15: run identificatore > 1)
+        val r1 = ExpressionParser.parse("2ex") as MathResult.Success
+        assertEquals("Mul(Num 2, Id ex)", r1.value.toString())
+
+        // Ans e M sono SESSION_NAME
+        val r2 = ExpressionParser.parse("Ans + M") as MathResult.Success
+        val add = r2.value as SyntaxNode.Binary
+        assertEquals(NameKind.SESSION_NAME, (add.left as SyntaxNode.Identifier).kind)
+        assertEquals(NameKind.SESSION_NAME, (add.right as SyntaxNode.Identifier).kind)
+
+        // Funzioni non nell'insieme di potenza abbreviata (es. sqrt^2 x) sono rifiutate
+        val r3 = ExpressionParser.parse("sqrt^2 x") as MathResult.Failure
+        assertEquals(
+            SyntaxErrorCode.UnsupportedFunctionPowerShorthand,
+            (r3.error as MathError.SyntaxError).code,
+        )
+
+        // Iperboliche rinviate (B1): sinh è classificato UNKNOWN, quindi `sinh(x)` = Mul(Id sinh, Id x)
+        val r4 = ExpressionParser.parse("sinh(x)") as MathResult.Success
+        assertEquals("Mul(Id sinh, Id x)", r4.value.toString())
+    }
+
+    @Test
+    fun `fuzz a seme fisso non lancia eccezioni e mantiene coerenza`() {
+        val rng = Random(20260004L)
+        val alphabet = arrayOf(
+            "0", "1", "2", "9", ".", "e", "E", "x", "y", "π", "Ans", "M",
+            "sin", "cos", "tan", "asin", "ln", "exp", "abs", "mod",
+            "+", "-", "*", "/", "^", "!", "(", ")", ",", " ", "|", "@",
+        )
+        val budget = ComputationBudget(maxInputChars = 120, maxTokens = 120, maxParserRecursionDepth = 40, maxAstHeight = 40)
+
+        var successes = 0
+        var failures = 0
+        repeat(20_000) {
+            val parts = rng.nextInt(18)
+            val sb = StringBuilder()
+            repeat(parts) {
+                sb.append(alphabet[rng.nextInt(alphabet.size)])
+            }
+            val expr = sb.toString()
+            when (val res = ExpressionParser.parse(expr, budget)) {
+                is MathResult.Success -> {
+                    successes++
+                    val node = res.value
+                    assertTrue(node.height <= budget.maxAstHeight)
+                    assertTrue(node.size <= budget.maxAstNodes)
+                    assertEquals(node, node)
+                    node.toString()
+                    val reparsed = ExpressionParser.parse(expr, budget) as MathResult.Success
+                    assertEquals(node, reparsed.value)
+                    assertEquals(node.hashCode(), reparsed.value.hashCode())
+                }
+                is MathResult.Failure -> failures++
+            }
+        }
+        assertTrue(successes > 0 && failures > 0, "Fuzz deve esercitare sia successi ($successes) sia fallimenti ($failures)")
+    }
+}
