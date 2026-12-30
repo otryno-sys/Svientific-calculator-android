@@ -1,10 +1,11 @@
 # Calcolatrice scientifica Android — Specifica architetturale v2.5
 
-**Stato:** CANDIDATA AL CONGELAMENTO — **NON DEFINITIVA** (restano le questioni bloccanti B1–B4 della Sezione 14).
+> **Nota di prevalenza:** per le decisioni **B1–B4** (e per la decisione parziale su **Q10** relativa al package Kotlin base) prevale l'allegato [`v2.5-allegato-decisioni.md`](v2.5-allegato-decisioni.md).
+
+**Stato:** CANDIDATA AL CONGELAMENTO — integrata da `v2.5-allegato-decisioni.md` per B1–B4.
 **Incarico:** 003G — Revisione finale.
 **Repository:** `https://github.com/otryno-sys/Svientific-calculator-android` (nome invariato, refuso `Svientific` compreso).
 **Data:** 29 dicembre 2026.
-**Documento salvato fuori dal repository.** Nessun file del repository è stato creato o modificato.
 
 ### Fonti utilizzate e limiti delle fonti
 

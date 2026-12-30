@@ -1,6 +1,7 @@
 package io.github.otrynosys.calcolatrice.expression
 
 import io.github.otrynosys.calcolatrice.number.ExactNumber
+import java.util.Collections
 
 enum class UnaryOp { NEG, POS }
 
@@ -238,7 +239,7 @@ sealed class SyntaxNode private constructor(
     ) {
         constructor(name: String, arguments: List<SyntaxNode>) : this(name, arguments.toTypedArray())
 
-        val arguments: List<SyntaxNode> get() = argsArray.asList()
+        val arguments: List<SyntaxNode> = Collections.unmodifiableList(argsArray.asList())
 
         override fun sameLocal(other: SyntaxNode): Boolean =
             other is FunctionCall && name == other.name

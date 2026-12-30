@@ -29,18 +29,7 @@ object ExactArithmetic {
         a: ExactNumber,
         b: ExactNumber,
         context: ExecutionContext = ExecutionContext(),
-    ): MathResult<ExactNumber> {
-        context.checkpoint()?.let { return MathResult.Failure(it) }
-        if (a is ExactInteger && b is ExactInteger) {
-            return checkedInteger(a.value.add(b.value), context.budget)
-        }
-        val g = a.denominator.gcd(b.denominator)
-        val aDenReduced = a.denominator.divide(g)
-        val bDenReduced = b.denominator.divide(g)
-        val num = a.numerator.multiply(bDenReduced).add(b.numerator.multiply(aDenReduced))
-        val den = aDenReduced.multiply(b.denominator)
-        return checkedNumber(ExactNumber.of(num, den), context.budget)
-    }
+    ): MathResult<ExactNumber> = addOrSubtract(a, b, subtract = false, context = context)
 
     fun add(a: ExactNumber, b: ExactNumber, budget: ComputationBudget): MathResult<ExactNumber> =
         add(a, b, ExecutionContext(budget))
@@ -49,21 +38,91 @@ object ExactArithmetic {
         a: ExactNumber,
         b: ExactNumber,
         context: ExecutionContext = ExecutionContext(),
-    ): MathResult<ExactNumber> {
-        context.checkpoint()?.let { return MathResult.Failure(it) }
-        if (a is ExactInteger && b is ExactInteger) {
-            return checkedInteger(a.value.subtract(b.value), context.budget)
-        }
-        val g = a.denominator.gcd(b.denominator)
-        val aDenReduced = a.denominator.divide(g)
-        val bDenReduced = b.denominator.divide(g)
-        val num = a.numerator.multiply(bDenReduced).subtract(b.numerator.multiply(aDenReduced))
-        val den = aDenReduced.multiply(b.denominator)
-        return checkedNumber(ExactNumber.of(num, den), context.budget)
-    }
+    ): MathResult<ExactNumber> = addOrSubtract(a, b, subtract = true, context = context)
 
     fun subtract(a: ExactNumber, b: ExactNumber, budget: ComputationBudget): MathResult<ExactNumber> =
         subtract(a, b, ExecutionContext(budget))
+
+    private fun addOrSubtract(
+        a: ExactNumber,
+        b: ExactNumber,
+        subtract: Boolean,
+        context: ExecutionContext,
+    ): MathResult<ExactNumber> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        val budget = context.budget
+        checkOperand(a, budget)?.let { return it }
+        checkOperand(b, budget)?.let { return it }
+
+        if (b.signum == 0) return MathResult.Success(a)
+        if (a.signum == 0) {
+            return if (subtract) negateChecked(b, budget) else MathResult.Success(b)
+        }
+
+        if (a is ExactInteger && b is ExactInteger) {
+            val bSign = if (subtract) -b.signum else b.signum
+            if (a.signum == bSign) {
+                val limit = budget.maxExactIntegerBits
+                if (a.magnitudeBits == limit && b.magnitudeBits == limit) {
+                    // Due valori di esattamente `limit` bit con lo stesso segno: |a| + |b| >= 2^limit (limit + 1 bit).
+                    return exactOverflow(ExactResource.INTEGER_BITS, limit)
+                }
+            }
+            val sum = if (subtract) a.value.subtract(b.value) else a.value.add(b.value)
+            return checkedInteger(sum, budget)
+        }
+
+        // Controllo di annullamento esatto prima di qualsiasi allocazione:
+        // poiché a e b sono normalizzati ai minimi termini, a ± b == 0 <=> b.den == a.den e num opposti/uguali.
+        if (a.denominator == b.denominator) {
+            val cancels = if (subtract) a.numerator == b.numerator else a.numerator == b.numerator.negate()
+            if (cancels) return MathResult.Success(ExactInteger.ZERO)
+        }
+
+        // Riduzione tramite g = gcd(b1, b2):
+        // a/b1 ± c/b2 = (a*d2 ± c*d1) / (g * d1 * d2), con gcd(d1, d2) = 1.
+        // Poiché gcd(a, d1) = 1 e gcd(c, d2) = 1, gli unici fattori semplificabili del denominatore
+        // provengono da g: quindi d1 * d2 è un lower bound esatto sul denominatore finale ridotto.
+        val g = a.denominator.gcd(b.denominator)
+        val d1 = if (g == BigInteger.ONE) a.denominator else a.denominator.divide(g)
+        val d2 = if (g == BigInteger.ONE) b.denominator else b.denominator.divide(g)
+        val ratLimit = budget.maxExactRationalBits
+
+        // Se d1 * d2 > 1, il risultato finale ridotto non potrà essere intero (d1*d2 divide sempre il denominatore ridotto).
+        val minBdBits = d1.bitLength().toLong() + d2.bitLength().toLong() - 1L
+        if (minBdBits > ratLimit) {
+            return exactOverflow(ExactResource.RATIONAL_BITS, ratLimit)
+        }
+        val bd = d1.multiply(d2)
+        if (bd != BigInteger.ONE && bd.bitLength() > ratLimit) {
+            return exactOverflow(ExactResource.RATIONAL_BITS, ratLimit)
+        }
+
+        val term1 = a.numerator.multiply(d2)
+        val term2 = b.numerator.multiply(d1)
+        val rawNum = if (subtract) term1.subtract(term2) else term1.add(term2)
+        if (rawNum.signum() == 0) return MathResult.Success(ExactInteger.ZERO)
+
+        // Riduciamo subito con h = gcd(|rawNum|, g) PRIMA di moltiplicare gRed * bd,
+        // così non si alloca il denominatore non ridotto e nessun risultato ridotto valido viene rifiutato.
+        val h = if (g == BigInteger.ONE) BigInteger.ONE else rawNum.gcd(g)
+        val num = if (h == BigInteger.ONE) rawNum else rawNum.divide(h)
+        val gRed = if (h == BigInteger.ONE) g else g.divide(h)
+
+        if (gRed == BigInteger.ONE && bd == BigInteger.ONE) {
+            return checkedInteger(num, budget)
+        }
+
+        val minDenBits = gRed.bitLength().toLong() + bd.bitLength().toLong() - 1L
+        if (minDenBits > ratLimit || num.abs().bitLength() > ratLimit) {
+            return exactOverflow(ExactResource.RATIONAL_BITS, ratLimit)
+        }
+        val den = if (gRed == BigInteger.ONE) bd else gRed.multiply(bd)
+        if (den.bitLength() > ratLimit) {
+            return exactOverflow(ExactResource.RATIONAL_BITS, ratLimit)
+        }
+        return MathResult.Success(ExactRational.fromNormalized(num, den))
+    }
 
     fun multiply(
         a: ExactNumber,
@@ -71,14 +130,18 @@ object ExactArithmetic {
         context: ExecutionContext = ExecutionContext(),
     ): MathResult<ExactNumber> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
+        val budget = context.budget
+        checkOperand(a, budget)?.let { return it }
+        checkOperand(b, budget)?.let { return it }
+
         if (a.signum == 0 || b.signum == 0) return MathResult.Success(ExactInteger.ZERO)
 
         if (a is ExactInteger && b is ExactInteger) {
             val minBits = a.magnitudeBits.toLong() + b.magnitudeBits.toLong() - 1L
-            if (minBits > context.budget.maxExactIntegerBits) {
-                return exactOverflow(ExactResource.INTEGER_BITS, context.budget.maxExactIntegerBits)
+            if (minBits > budget.maxExactIntegerBits) {
+                return exactOverflow(ExactResource.INTEGER_BITS, budget.maxExactIntegerBits)
             }
-            return checkedInteger(a.value.multiply(b.value), context.budget)
+            return checkedInteger(a.value.multiply(b.value), budget)
         }
 
         // Riduzione incrociata: il risultato num/den è già ai minimi termini.
@@ -91,7 +154,7 @@ object ExactArithmetic {
 
         val isResultInt = d1 == BigInteger.ONE && d2 == BigInteger.ONE
         val resource = if (isResultInt) ExactResource.INTEGER_BITS else ExactResource.RATIONAL_BITS
-        val limit = if (isResultInt) context.budget.maxExactIntegerBits else context.budget.maxExactRationalBits
+        val limit = if (isResultInt) budget.maxExactIntegerBits else budget.maxExactRationalBits
 
         val minNumBits = n1.abs().bitLength().toLong() + n2.abs().bitLength().toLong() - 1L
         val minDenBits = d1.bitLength().toLong() + d2.bitLength().toLong() - 1L
@@ -102,7 +165,7 @@ object ExactArithmetic {
         val num = n1.multiply(n2)
         val den = d1.multiply(d2)
         val result = if (den == BigInteger.ONE) ExactInteger.of(num) else ExactRational.fromNormalized(num, den)
-        return checkedNumber(result, context.budget)
+        return checkedNumber(result, budget)
     }
 
     fun multiply(a: ExactNumber, b: ExactNumber, budget: ComputationBudget): MathResult<ExactNumber> =
@@ -114,6 +177,10 @@ object ExactArithmetic {
         context: ExecutionContext = ExecutionContext(),
     ): MathResult<ExactNumber> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
+        val budget = context.budget
+        checkOperand(a, budget)?.let { return it }
+        checkOperand(b, budget)?.let { return it }
+
         if (b.signum == 0) return MathResult.Failure(MathError.DivisionByZero())
         if (a.signum == 0) return MathResult.Success(ExactInteger.ZERO)
 
@@ -129,29 +196,35 @@ object ExactArithmetic {
         context: ExecutionContext = ExecutionContext(),
     ): MathResult<ExactNumber> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
+        return negateChecked(a, context.budget)
+    }
+
+    fun negate(a: ExactNumber, budget: ComputationBudget): MathResult<ExactNumber> =
+        negate(a, ExecutionContext(budget))
+
+    private fun negateChecked(a: ExactNumber, budget: ComputationBudget): MathResult<ExactNumber> {
+        checkOperand(a, budget)?.let { return it }
         if (a.signum == 0) return MathResult.Success(ExactInteger.ZERO)
         val result = when (a) {
             is ExactInteger -> ExactInteger.of(a.value.negate())
             is ExactRational -> ExactRational.fromNormalized(a.numerator.negate(), a.denominator)
         }
-        return checkedNumber(result, context.budget)
+        return MathResult.Success(result)
     }
-
-    fun negate(a: ExactNumber, budget: ComputationBudget): MathResult<ExactNumber> =
-        negate(a, ExecutionContext(budget))
 
     fun abs(
         a: ExactNumber,
         context: ExecutionContext = ExecutionContext(),
     ): MathResult<ExactNumber> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
+        checkOperand(a, context.budget)?.let { return it }
         val result = when {
             a.signum >= 0 -> a
             a is ExactInteger -> ExactInteger.of(a.value.abs())
             a is ExactRational -> ExactRational.fromNormalized(a.numerator.abs(), a.denominator)
             else -> a
         }
-        return checkedNumber(result, context.budget)
+        return MathResult.Success(result)
     }
 
     fun abs(a: ExactNumber, budget: ComputationBudget): MathResult<ExactNumber> =
@@ -167,21 +240,72 @@ object ExactArithmetic {
         context: ExecutionContext = ExecutionContext(),
     ): MathResult<ExactNumber> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
+        val budget = context.budget
+        checkOperand(a, budget)?.let { return it }
+        checkOperand(b, budget)?.let { return it }
+
         if (b.signum == 0) return MathResult.Failure(MathError.DivisionByZero())
         if (a.signum == 0) return MathResult.Success(ExactInteger.ZERO)
 
         if (a is ExactInteger && b is ExactInteger) {
             val absB = b.value.abs()
             val rem = a.value.mod(absB)
-            return checkedInteger(rem, context.budget)
+            return checkedInteger(rem, budget)
         }
 
-        // a = n1/d1, |b| = |n2|/d2 -> a / |b| = (n1*d2) / (d1*|n2|) = P / Q, Q > 0.
-        val p = a.numerator.multiply(b.denominator)
-        val q = a.denominator.multiply(b.numerator.abs())
+        // Riduzione preliminare con g = gcd(d1, d2):
+        // a / |b| = (n1 * d2') / (d1' * |n2|) = P / Q, con Q > 0;
+        // r = (P mod Q) / (g * d1' * d2').
+        val g = a.denominator.gcd(b.denominator)
+        val d1 = if (g == BigInteger.ONE) a.denominator else a.denominator.divide(g)
+        val d2 = if (g == BigInteger.ONE) b.denominator else b.denominator.divide(g)
+
+        val p = a.numerator.multiply(d2)
+        val q = d1.multiply(b.numerator.abs())
         val remEucl = p.mod(q) // BigInteger.mod garantisce 0 <= remEucl < q
-        val den = a.denominator.multiply(b.denominator)
-        return checkedNumber(ExactNumber.of(remEucl, den), context.budget)
+        if (remEucl.signum() == 0) return MathResult.Success(ExactInteger.ZERO)
+
+        // Riduciamo remEucl contro d1, d2 e g PRIMA di moltiplicare il denominatore finale,
+        // così nessun risultato ridotto valido viene rifiutato e gli overflow sono bloccati prima di moltiplicare.
+        val h1 = if (d1 == BigInteger.ONE) BigInteger.ONE else remEucl.gcd(d1)
+        val rem1 = if (h1 == BigInteger.ONE) remEucl else remEucl.divide(h1)
+        val d1Red = if (h1 == BigInteger.ONE) d1 else d1.divide(h1)
+
+        val h2 = if (d2 == BigInteger.ONE) BigInteger.ONE else rem1.gcd(d2)
+        val rem2 = if (h2 == BigInteger.ONE) rem1 else rem1.divide(h2)
+        val d2Red = if (h2 == BigInteger.ONE) d2 else d2.divide(h2)
+
+        val h3 = if (g == BigInteger.ONE) BigInteger.ONE else rem2.gcd(g)
+        val num = if (h3 == BigInteger.ONE) rem2 else rem2.divide(h3)
+        val gRed = if (h3 == BigInteger.ONE) g else g.divide(h3)
+
+        if (gRed == BigInteger.ONE && d1Red == BigInteger.ONE && d2Red == BigInteger.ONE) {
+            return checkedInteger(num, budget)
+        }
+
+        val ratLimit = budget.maxExactRationalBits
+        if (num.bitLength() > ratLimit) {
+            return exactOverflow(ExactResource.RATIONAL_BITS, ratLimit)
+        }
+
+        val minD12Bits = d1Red.bitLength().toLong() + d2Red.bitLength().toLong() - 1L
+        if (minD12Bits > ratLimit) {
+            return exactOverflow(ExactResource.RATIONAL_BITS, ratLimit)
+        }
+        val d12 = if (d1Red == BigInteger.ONE) d2Red else if (d2Red == BigInteger.ONE) d1Red else d1Red.multiply(d2Red)
+        if (d12.bitLength() > ratLimit) {
+            return exactOverflow(ExactResource.RATIONAL_BITS, ratLimit)
+        }
+
+        val minDenBits = gRed.bitLength().toLong() + d12.bitLength().toLong() - 1L
+        if (minDenBits > ratLimit) {
+            return exactOverflow(ExactResource.RATIONAL_BITS, ratLimit)
+        }
+        val den = if (gRed == BigInteger.ONE) d12 else gRed.multiply(d12)
+        if (den.bitLength() > ratLimit) {
+            return exactOverflow(ExactResource.RATIONAL_BITS, ratLimit)
+        }
+        return MathResult.Success(ExactRational.fromNormalized(num, den))
     }
 
     fun mod(a: ExactNumber, b: ExactNumber, budget: ComputationBudget): MathResult<ExactNumber> =
@@ -383,6 +507,20 @@ object ExactArithmetic {
             }
         }
         return result
+    }
+
+    private fun checkOperand(value: ExactNumber, budget: ComputationBudget): MathResult.Failure? = when (value) {
+        is ExactInteger -> if (value.magnitudeBits > budget.maxExactIntegerBits) {
+            exactOverflow(ExactResource.INTEGER_BITS, budget.maxExactIntegerBits)
+        } else {
+            null
+        }
+
+        is ExactRational -> if (value.maxComponentBits > budget.maxExactRationalBits) {
+            exactOverflow(ExactResource.RATIONAL_BITS, budget.maxExactRationalBits)
+        } else {
+            null
+        }
     }
 
     private fun checkedInteger(value: BigInteger, budget: ComputationBudget): MathResult<ExactInteger> {

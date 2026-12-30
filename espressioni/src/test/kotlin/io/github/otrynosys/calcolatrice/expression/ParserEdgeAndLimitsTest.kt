@@ -12,6 +12,7 @@ import io.github.otrynosys.calcolatrice.number.ExactNumber
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.Random
@@ -59,20 +60,69 @@ class ParserEdgeAndLimitsTest {
     }
 
     @Test
-    fun `cancellazione e timeout interrompono il parsing`() {
-        val token = CancellationToken()
-        token.cancel()
-        val cancelled = ExpressionParser.parse("1+2", ExecutionContext(cancellation = token))
-        assertEquals(MathResult.Failure(MathError.Cancelled), cancelled)
+    fun `cancellazione e timeout interrompono il parsing a lavoro gia iniziato`() {
+        val expr = (1..40).joinToString("+") { "$it" }
 
-        var tick = 0L
-        val clock = MonotonicClock {
-            tick += 2_000_000L // +2ms a chiamata
-            tick
+        // Cancellazione attivata dopo 5 checkpoint già superati.
+        val token = CancellationToken()
+        var cancelClockCalls = 0
+        val cancelClock = MonotonicClock {
+            cancelClockCalls++
+            // Chiamata 1 = costruttore ExecutionContext; chiamate 2..6 = primi 5 checkpoint.
+            if (cancelClockCalls == 6) token.cancel()
+            0L
         }
-        val budget = ComputationBudget(timeoutMillis = 1)
-        val timedOut = ExpressionParser.parse("1+2+3+4", ExecutionContext(budget = budget, clock = clock))
-        assertEquals(MathResult.Failure(MathError.TimeoutExceeded(1)), timedOut)
+        val cancelCtx = ExecutionContext(cancellation = token, clock = cancelClock)
+        val cancelled = ExpressionParser.parse(expr, cancelCtx)
+        assertEquals(MathResult.Failure(MathError.Cancelled), cancelled)
+        assertTrue(cancelClockCalls >= 6, "La cancellazione deve intervenire dopo più checkpoint (chiamate=$cancelClockCalls)")
+        assertTrue(cancelCtx.tokensRegistered > 0, "Il lexer deve aver già registrato token prima della cancellazione")
+
+        // Timeout raggiunto solo dopo 5 checkpoint sotto soglia.
+        var timeoutClockCalls = 0
+        val timeoutClock = MonotonicClock {
+            timeoutClockCalls++
+            if (timeoutClockCalls <= 6) 0L else 50_000_000L // 50 ms > 10 ms solo dal 6° checkpoint
+        }
+        val budget = ComputationBudget(timeoutMillis = 10)
+        val timeoutCtx = ExecutionContext(budget = budget, clock = timeoutClock)
+        val timedOut = ExpressionParser.parse(expr, timeoutCtx)
+        assertEquals(MathResult.Failure(MathError.TimeoutExceeded(10)), timedOut)
+        assertTrue(timeoutClockCalls >= 7, "Il timeout deve scattare dopo più checkpoint (chiamate=$timeoutClockCalls)")
+        assertTrue(timeoutCtx.tokensRegistered > 0, "Il lexer deve aver già registrato token prima del timeout")
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun `FunctionCall arguments e realmente non modificabile e isolata dalla lista di ingresso`() {
+        val parsed = ExpressionParser.parse("sin(x)") as MathResult.Success
+        val call = parsed.value as SyntaxNode.FunctionCall
+        val originalHash = call.hashCode()
+        val originalString = call.toString()
+
+        val asMutable = call.arguments as MutableList<SyntaxNode>
+        assertThrows(UnsupportedOperationException::class.java) {
+            asMutable[0] = SyntaxNode.NumberLiteral(ExactNumber.ONE)
+        }
+        assertThrows(UnsupportedOperationException::class.java) {
+            asMutable.add(SyntaxNode.NumberLiteral(ExactNumber.ONE))
+        }
+
+        assertEquals(1, call.arguments.size)
+        assertEquals("Id x", call.arguments[0].toString())
+        assertEquals("Id x", call.childAt(0).toString())
+        assertEquals(2, call.height)
+        assertEquals(2, call.size)
+        assertEquals(originalHash, call.hashCode())
+        assertEquals(originalString, call.toString())
+
+        // Anche la mutazione della lista sorgente passata al costruttore non altera il nodo.
+        val source = mutableListOf<SyntaxNode>(SyntaxNode.Identifier("x", NameKind.UNKNOWN))
+        val directCall = SyntaxNode.FunctionCall("sin", source)
+        source[0] = SyntaxNode.NumberLiteral(ExactNumber.ONE)
+        source.add(SyntaxNode.PiConstant)
+        assertEquals(1, directCall.arguments.size)
+        assertEquals("Id x", directCall.arguments[0].toString())
     }
 
     @Test

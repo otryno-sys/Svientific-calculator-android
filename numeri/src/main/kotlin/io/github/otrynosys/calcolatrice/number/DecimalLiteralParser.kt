@@ -20,6 +20,10 @@ import kotlin.math.ceil
  * 1. lettura dell'esponente interrotta appena supera `maxAbsExponent` (memoria O(1));
  * 2. `|scala| <= maxDecimalScale`, con scala = cifre frazionarie − esponente;
  * 3. stima dei bit di numeratore e denominatore (prima della riduzione) entro `maxExactIntegerBits` / `maxExactRationalBits`.
+ *
+ * Nota (audit, punto 3 — rimandato): `ExactLimitExceeded` imposta temporaneamente
+ * `approximationAvailable = false` finché non sarà introdotta l'aritmetica approssimata
+ * (`ApproxDecimal`) e distinta la rappresentabilità approssimata dei letterali.
  */
 object DecimalLiteralParser {
     private const val LOG2_10 = 3.321928094887362

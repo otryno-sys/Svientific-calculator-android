@@ -300,28 +300,131 @@ class ExactArithmeticTest {
     }
 
     @Test
-    fun `cancellazione e timeout interrompono operazioni lunghe`() {
-        val token = CancellationToken()
-        token.cancel()
+    fun `add, subtract e mod controllano operandi e intermedi e non rifiutano risultati ridotti validi`() {
+        // Caso dell'audit: 1/251 + 1/257 con limite 8 bit -> rifiutato (257 supera già 8 bit).
+        val budget8 = ComputationBudget(maxExactRationalBits = 8)
         assertEquals(
-            MathResult.Failure(MathError.Cancelled),
-            ExactArithmetic.factorial(ExactInteger.of(50), ExecutionContext(cancellation = token)),
-        )
-        assertEquals(
-            MathResult.Failure(MathError.Cancelled),
-            ExactArithmetic.pow(ExactInteger.of(3), ExactInteger.of(50), ExecutionContext(cancellation = token)),
+            MathResult.Failure(
+                MathError.ExactLimitExceeded(ExactResource.RATIONAL_BITS, 8, approximationAvailable = true),
+            ),
+            ExactArithmetic.add(ExactNumber.of(1, 251), ExactNumber.of(1, 257), budget8),
         )
 
-        var tick = 0L
-        val clock = MonotonicClock {
-            tick += 5_000_000L
-            tick
-        }
-        val budget = ComputationBudget(timeoutMillis = 1)
+        // Entrambi gli operandi <= 8 bit (127 = 7 bit, 131 = 8 bit), prodotto 127*131 = 16637 (15 bit > 8).
         assertEquals(
-            MathResult.Failure(MathError.TimeoutExceeded(1)),
-            ExactArithmetic.pow(ExactInteger.of(3), ExactInteger.of(100), ExecutionContext(budget = budget, clock = clock)),
+            MathResult.Failure(
+                MathError.ExactLimitExceeded(ExactResource.RATIONAL_BITS, 8, approximationAvailable = true),
+            ),
+            ExactArithmetic.add(ExactNumber.of(1, 127), ExactNumber.of(1, 131), budget8),
         )
+        assertEquals(
+            MathResult.Failure(
+                MathError.ExactLimitExceeded(ExactResource.RATIONAL_BITS, 8, approximationAvailable = true),
+            ),
+            ExactArithmetic.subtract(ExactNumber.of(1, 127), ExactNumber.of(1, 131), budget8),
+        )
+        assertEquals(
+            MathResult.Failure(
+                MathError.ExactLimitExceeded(ExactResource.RATIONAL_BITS, 8, approximationAvailable = true),
+            ),
+            ExactArithmetic.mod(ExactNumber.of(1, 127), ExactNumber.of(1, 131), budget8),
+        )
+
+        // Risultati ridotti che rientrano nei limiti NON devono essere rifiutati:
+        // 1/30 + 1/42 = 12/210 = 2/35 (35 sta in 6 bit; 210 richiederebbe 8 bit).
+        val budget6 = ComputationBudget(maxExactRationalBits = 6)
+        assertEquals(
+            MathResult.Success(ExactNumber.of(2, 35)),
+            ExactArithmetic.add(ExactNumber.of(1, 30), ExactNumber.of(1, 42), budget6),
+        )
+        // 11/30 - 1/42 = 72/210 = 12/35 (12 e 35 stanno in 6 bit; 210 richiederebbe 8 bit).
+        assertEquals(
+            MathResult.Success(ExactNumber.of(12, 35)),
+            ExactArithmetic.subtract(ExactNumber.of(11, 30), ExactNumber.of(1, 42), budget6),
+        )
+        // Cancellazione esatta a zero con denominatori al limite.
+        assertEquals(
+            MathResult.Success(ExactInteger.ZERO),
+            ExactArithmetic.add(ExactNumber.of(1, 200), ExactNumber.of(-1, 200), budget8),
+        )
+        // mod: (1/30) mod (1/42) = 2/210 = 1/105 (105 sta in 7 bit; 210 richiederebbe 8 bit).
+        val budget7 = ComputationBudget(maxExactRationalBits = 7)
+        assertEquals(
+            MathResult.Success(ExactNumber.of(1, 105)),
+            ExactArithmetic.mod(ExactNumber.of(1, 30), ExactNumber.of(1, 42), budget7),
+        )
+
+        // Operando intero già oltre maxExactIntegerBits rifiutato prima di operare.
+        val intBudget8 = ComputationBudget(maxExactIntegerBits = 8)
+        assertEquals(
+            MathResult.Failure(
+                MathError.ExactLimitExceeded(ExactResource.INTEGER_BITS, 8, approximationAvailable = true),
+            ),
+            ExactArithmetic.add(ExactInteger.of(1000), ExactInteger.of(-1000), intBudget8),
+        )
+    }
+
+    @Test
+    fun `cancellazione e timeout interrompono operazioni lunghe a lavoro gia iniziato`() {
+        // Cancellazione durante factorial(500) dopo 3 checkpoint già superati.
+        val factToken = CancellationToken()
+        var factClockCalls = 0
+        val factCancelClock = MonotonicClock {
+            factClockCalls++
+            // Chiamata 1 = costruttore; chiamate 2..4 = ingresso + prime combinazioni productRange.
+            if (factClockCalls == 4) factToken.cancel()
+            0L
+        }
+        val factCancelled = ExactArithmetic.factorial(
+            ExactInteger.of(500),
+            ExecutionContext(cancellation = factToken, clock = factCancelClock),
+        )
+        assertEquals(MathResult.Failure(MathError.Cancelled), factCancelled)
+        assertTrue(factClockCalls >= 4, "factorial deve essere interrotto durante il calcolo (chiamate=$factClockCalls)")
+
+        // Cancellazione durante pow(3, 200) dopo 3 checkpoint già superati.
+        val powToken = CancellationToken()
+        var powClockCalls = 0
+        val powCancelClock = MonotonicClock {
+            powClockCalls++
+            if (powClockCalls == 4) powToken.cancel()
+            0L
+        }
+        val powCancelled = ExactArithmetic.pow(
+            ExactInteger.of(3),
+            ExactInteger.of(200),
+            ExecutionContext(cancellation = powToken, clock = powCancelClock),
+        )
+        assertEquals(MathResult.Failure(MathError.Cancelled), powCancelled)
+        assertTrue(powClockCalls >= 4, "pow deve essere interrotta durante il ciclo (chiamate=$powClockCalls)")
+
+        // Timeout durante pow(3, 200) solo dopo 4 checkpoint sotto soglia.
+        var powTimeoutCalls = 0
+        val powTimeoutClock = MonotonicClock {
+            powTimeoutCalls++
+            if (powTimeoutCalls <= 5) 0L else 50_000_000L
+        }
+        val timeoutBudget = ComputationBudget(timeoutMillis = 10)
+        val powTimedOut = ExactArithmetic.pow(
+            ExactInteger.of(3),
+            ExactInteger.of(200),
+            ExecutionContext(budget = timeoutBudget, clock = powTimeoutClock),
+        )
+        assertEquals(MathResult.Failure(MathError.TimeoutExceeded(10)), powTimedOut)
+        assertTrue(powTimeoutCalls >= 6, "Timeout su pow deve scattare dopo più iterazioni (chiamate=$powTimeoutCalls)")
+
+        // Timeout durante factorial(500) solo dopo 3 checkpoint sotto soglia.
+        var factTimeoutCalls = 0
+        val factTimeoutClock = MonotonicClock {
+            factTimeoutCalls++
+            if (factTimeoutCalls <= 4) 0L else 50_000_000L
+        }
+        val factTimedOut = ExactArithmetic.factorial(
+            ExactInteger.of(500),
+            ExecutionContext(budget = timeoutBudget, clock = factTimeoutClock),
+        )
+        assertEquals(MathResult.Failure(MathError.TimeoutExceeded(10)), factTimedOut)
+        assertTrue(factTimeoutCalls >= 5, "Timeout su factorial deve scattare dopo più iterazioni (chiamate=$factTimeoutCalls)")
     }
 
     @Test
