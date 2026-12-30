@@ -922,6 +922,418 @@ object ScientificFunctions {
         return k
     }
 
+    /** Costante aurea `φ = (1 + √5) / 2` alla precisione di lavoro corrente. */
+    fun phi(context: ExecutionContext = ExecutionContext()): MathResult<ApproxDecimal> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        val mc = workContext(context)
+        val sqrt5 = BigDecimalMath.sqrt(BigDecimal.valueOf(5L), mc, context)
+            ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+        val raw = BigDecimal.ONE.add(sqrt5, mc).divide(MathConstants.TWO, mc)
+        val err = TWO.multiply(ApproxDecimal.halfUlp(raw, mc.precision), ApproxDecimal.ERROR_MC)
+        return ApproxDecimal.ofWorking(
+            raw = raw,
+            absError = err,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = mc.precision,
+            budget = context.budget,
+            provenance = Provenance.approximate(ApproxReason.IRRATIONAL_RESULT, mc.precision),
+        )
+    }
+
+    /** Logaritmo in base 2 `log2(x)` (esatto per potenze intere di 2, altrimenti `ln(x) / ln(2)`). */
+    fun log2(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        if (x is ExactNumber) {
+            if (x.signum <= 0) return MathResult.Failure(MathError.DomainError(DomainErrorKind.NON_POSITIVE_LOGARITHM))
+            exactPowerOfTwoExponent(x)?.let { k -> return MathResult.Success(ExactInteger.of(k.toLong())) }
+        } else if (x is ApproxDecimal) {
+            if (x.signum <= 0) return MathResult.Failure(MathError.DomainError(DomainErrorKind.NON_POSITIVE_LOGARITHM))
+        }
+
+        val workMc = workContext(context)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
+        val xMin = bd.subtract(errX, MathContext(8, RoundingMode.FLOOR))
+        if (xMin.signum() <= 0) {
+            context.noteRequiredWorkingPrecision(workMc.precision + 64)
+            return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
+        }
+        val lnVal = BigDecimalMath.ln(bd, workMc, context)
+            ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+        val ln2 = MathConstants.ln2(workMc, context)
+            ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+        val res = lnVal.divide(ln2, workMc)
+        val errMc = ApproxDecimal.ERROR_MC
+        val propErr = if (errX.signum() == 0) {
+            BigDecimal.ZERO
+        } else {
+            errX.divide(xMin.multiply(BigDecimal("0.69"), MathContext(8, RoundingMode.FLOOR)), errMc)
+        }
+        val totalErr = propErr.add(TWO.multiply(ApproxDecimal.halfUlp(res, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = res,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
+    }
+
+    /** Seno iperbolico `sinh(x)` con serie di Taylor senza cancellazione per `|x| <= 0.5`. */
+    fun sinh(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        if (x is ExactNumber && x.signum == 0) return MathResult.Success(ExactInteger.ZERO)
+
+        val workMc = workContext(context)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
+        val errMc = ApproxDecimal.ERROR_MC
+        if (bd.signum() == 0) {
+            val propErr = if (errX.compareTo(BigDecimal.ONE) > 0) TEN else THREE.multiply(errX, errMc)
+            return ApproxDecimal.ofWorking(
+                BigDecimal.ZERO, propErr, context.budget.decimalPrecision, workMc.precision, context.budget, approxProvenanceFor(x, context),
+            )
+        }
+
+        val absBd = bd.abs()
+        val maxArg = BigDecimal.valueOf(context.budget.maxAbsExponent.toLong())
+            .multiply(MathConstants.LN10_130.round(MathContext.DECIMAL64))
+        if (absBd.compareTo(maxArg) > 0) {
+            return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.OVERFLOW))
+        }
+
+        val res: BigDecimal
+        val coshUpper: BigDecimal
+        if (absBd.compareTo(MathConstants.HALF) <= 0) {
+            res = BigDecimalMath.sinhSmall(bd, workMc, context)
+                ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                    ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+            coshUpper = BigDecimal("1.15")
+        } else {
+            val extMc = MathContext(workMc.precision + 8, RoundingMode.HALF_EVEN)
+            val ePos = BigDecimalMath.exp(bd, extMc, context)
+                ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                    ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+            val eNeg = BigDecimal.ONE.divide(ePos, extMc)
+            res = ePos.subtract(eNeg, extMc).divide(MathConstants.TWO, workMc)
+            coshUpper = ePos.add(eNeg, extMc).divide(MathConstants.TWO, errMc).abs()
+        }
+
+        val propErr = if (errX.signum() == 0) {
+            BigDecimal.ZERO
+        } else if (errX.compareTo(BigDecimal.ONE) > 0) {
+            coshUpper.multiply(TEN, errMc)
+        } else {
+            THREE.multiply(coshUpper, errMc).multiply(errX, errMc)
+        }
+        val totalErr = propErr.add(TWO.multiply(ApproxDecimal.halfUlp(res, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = res,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
+    }
+
+    /** Coseno iperbolico `cosh(x) = (e^x + e^-x) / 2`. */
+    fun cosh(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        if (x is ExactNumber && x.signum == 0) return MathResult.Success(ExactInteger.ONE)
+
+        val workMc = workContext(context)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
+        val errMc = ApproxDecimal.ERROR_MC
+        if (bd.signum() == 0) {
+            val propErr = if (errX.compareTo(BigDecimal.ONE) > 0) TEN else THREE.multiply(errX, errMc)
+            return ApproxDecimal.ofWorking(
+                BigDecimal.ONE, propErr, context.budget.decimalPrecision, workMc.precision, context.budget, approxProvenanceFor(x, context),
+            )
+        }
+
+        val absBd = bd.abs()
+        val maxArg = BigDecimal.valueOf(context.budget.maxAbsExponent.toLong())
+            .multiply(MathConstants.LN10_130.round(MathContext.DECIMAL64))
+        if (absBd.compareTo(maxArg) > 0) {
+            return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.OVERFLOW))
+        }
+
+        val extMc = MathContext(workMc.precision + 8, RoundingMode.HALF_EVEN)
+        val ePos = BigDecimalMath.exp(absBd, extMc, context)
+            ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+        val eNeg = BigDecimal.ONE.divide(ePos, extMc)
+        val res = ePos.add(eNeg, extMc).divide(MathConstants.TWO, workMc)
+
+        val propErr = if (errX.signum() == 0) {
+            BigDecimal.ZERO
+        } else if (errX.compareTo(BigDecimal.ONE) > 0) {
+            res.abs().multiply(TEN, errMc)
+        } else {
+            THREE.multiply(res.abs(), errMc).multiply(errX, errMc)
+        }
+        val totalErr = propErr.add(TWO.multiply(ApproxDecimal.halfUlp(res, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = res,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
+    }
+
+    /** Tangente iperbolica `tanh(x)`, priva di overflow per argomenti grandi e senza cancellazione vicino a 0. */
+    fun tanh(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        if (x is ExactNumber && x.signum == 0) return MathResult.Success(ExactInteger.ZERO)
+
+        val workMc = workContext(context)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
+        val errMc = ApproxDecimal.ERROR_MC
+        if (bd.signum() == 0) {
+            return ApproxDecimal.ofWorking(
+                BigDecimal.ZERO, errX, context.budget.decimalPrecision, workMc.precision, context.budget, approxProvenanceFor(x, context),
+            )
+        }
+
+        val neg = bd.signum() < 0
+        val absBd = bd.abs()
+        // Per |x| > (W + 4) * ln(10) / 2, 1 - |tanh(x)| < 2 * 10^(-(W+4)): saturazione pulita a ±1.
+        val satThreshold = BigDecimal.valueOf((workMc.precision + 6).toLong())
+            .multiply(BigDecimal("1.16"))
+        val res: BigDecimal
+        if (absBd.compareTo(satThreshold) > 0) {
+            res = if (neg) BigDecimal.ONE.negate() else BigDecimal.ONE
+        } else if (absBd.compareTo(MathConstants.HALF) <= 0) {
+            val extMc = MathContext(workMc.precision + 8, RoundingMode.HALF_EVEN)
+            val s = BigDecimalMath.sinhSmall(bd, extMc, context)
+                ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                    ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+            val c = BigDecimalMath.sqrt(BigDecimal.ONE.add(s.multiply(s, extMc), extMc), extMc, context)
+                ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                    ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+            res = s.divide(c, workMc)
+        } else {
+            val extMc = MathContext(workMc.precision + 8, RoundingMode.HALF_EVEN)
+            val eNeg2 = BigDecimalMath.exp(MathConstants.TWO.multiply(absBd, extMc).negate(), extMc, context)
+                ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                    ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+            val mag = BigDecimal.ONE.subtract(eNeg2, extMc)
+                .divide(BigDecimal.ONE.add(eNeg2, extMc), workMc)
+            res = if (neg) mag.negate() else mag
+        }
+
+        // |tanh'(x)| = sech^2(x) <= 1 -> Lipschitz 1.
+        val totalErr = errX.add(TWO.multiply(ApproxDecimal.halfUlp(res, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = res,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
+    }
+
+    /** Settore seno iperbolico `asinh(x)`, numericamente stabile per `x < 0` e per `|x|` piccolissimi. */
+    fun asinh(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        if (x is ExactNumber && x.signum == 0) return MathResult.Success(ExactInteger.ZERO)
+
+        val workMc = workContext(context)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
+        val errMc = ApproxDecimal.ERROR_MC
+        if (bd.signum() == 0) {
+            return ApproxDecimal.ofWorking(
+                BigDecimal.ZERO, errX, context.budget.decimalPrecision, workMc.precision, context.budget, approxProvenanceFor(x, context),
+            )
+        }
+
+        val neg = bd.signum() < 0
+        val absBd = bd.abs()
+        val extMc = MathContext(workMc.precision + 10, RoundingMode.HALF_EVEN)
+        val mag: BigDecimal = if (absBd.compareTo(BigDecimal("0.25")) <= 0) {
+            // asinh(x) = atanh(x / sqrt(1 + x^2)): zero cancellazione anche per |x| = 1e-500.
+            val denom = BigDecimalMath.sqrt(BigDecimal.ONE.add(absBd.multiply(absBd, extMc), extMc), extMc, context)
+                ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                    ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+            val u = absBd.divide(denom, extMc)
+            BigDecimalMath.atanhSmall(u, workMc, context)
+                ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                    ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+        } else {
+            val root = BigDecimalMath.sqrt(BigDecimal.ONE.add(absBd.multiply(absBd, extMc), extMc), extMc, context)
+                ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                    ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+            BigDecimalMath.ln(absBd.add(root, extMc), workMc, context)
+                ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                    ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+        }
+
+        val res = if (neg) mag.negate() else mag
+        // |asinh'(x)| = 1 / sqrt(1 + x^2) <= 1 -> Lipschitz 1.
+        val totalErr = errX.add(TWO.multiply(ApproxDecimal.halfUlp(res, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = res,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
+    }
+
+    /** Settore coseno iperbolico `acosh(x) = ln(x + sqrt((x-1)(x+1)))` per `x >= 1`. */
+    fun acosh(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        if (x is ExactNumber) {
+            if (x < ExactInteger.ONE) {
+                return MathResult.Failure(MathError.DomainError(DomainErrorKind.HYPERBOLIC_OUT_OF_DOMAIN))
+            }
+            if (x == ExactInteger.ONE) return MathResult.Success(ExactInteger.ZERO)
+        }
+
+        val workMc = workContext(context)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
+        val errMc = ApproxDecimal.ERROR_MC
+        val cmpOne = bd.compareTo(BigDecimal.ONE)
+        if (cmpOne < 0) {
+            return MathResult.Failure(MathError.DomainError(DomainErrorKind.HYPERBOLIC_OUT_OF_DOMAIN))
+        }
+        if (cmpOne == 0) {
+            val propErr = if (errX.signum() == 0) {
+                BigDecimal.ZERO
+            } else {
+                BigDecimalMath.sqrt(TWO.multiply(errX, errMc), errMc, context) ?: errX
+            }
+            return ApproxDecimal.ofWorking(
+                BigDecimal.ZERO, propErr, context.budget.decimalPrecision, workMc.precision, context.budget, approxProvenanceFor(x, context),
+            )
+        }
+
+        val extMc = MathContext(workMc.precision + 10, RoundingMode.HALF_EVEN)
+        val xMinus1 = bd.subtract(BigDecimal.ONE, extMc)
+        val xPlus1 = bd.add(BigDecimal.ONE, extMc)
+        val root = BigDecimalMath.sqrt(xMinus1.multiply(xPlus1, extMc), extMc, context)
+            ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+        val res = BigDecimalMath.ln(bd.add(root, extMc), workMc, context)
+            ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+
+        val propErr = if (errX.signum() == 0) {
+            BigDecimal.ZERO
+        } else {
+            val margin = xMinus1.subtract(errX, MathContext(8, RoundingMode.FLOOR))
+            if (margin.signum() <= 0) {
+                BigDecimalMath.sqrt(TWO.multiply(errX, errMc), errMc, context) ?: errX
+            } else {
+                val denom = BigDecimalMath.sqrt(
+                    margin.multiply(xPlus1.subtract(errX, MathContext(8, RoundingMode.FLOOR)), MathContext(8, RoundingMode.FLOOR)),
+                    MathContext(8, RoundingMode.FLOOR),
+                    context,
+                ) ?: BigDecimal.ONE
+                errX.divide(denom, errMc)
+            }
+        }
+        val totalErr = propErr.add(TWO.multiply(ApproxDecimal.halfUlp(res, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = res,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
+    }
+
+    /** Settore tangente iperbolica `atanh(x)` per `|x| < 1`. */
+    fun atanh(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        if (x is ExactNumber) {
+            if (x <= ExactInteger.MINUS_ONE || x >= ExactInteger.ONE) {
+                return MathResult.Failure(MathError.DomainError(DomainErrorKind.HYPERBOLIC_OUT_OF_DOMAIN))
+            }
+            if (x.signum == 0) return MathResult.Success(ExactInteger.ZERO)
+        }
+
+        val workMc = workContext(context)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
+        val errMc = ApproxDecimal.ERROR_MC
+        if (bd.abs().compareTo(BigDecimal.ONE) >= 0) {
+            return MathResult.Failure(MathError.DomainError(DomainErrorKind.HYPERBOLIC_OUT_OF_DOMAIN))
+        }
+        if (bd.signum() == 0) {
+            return ApproxDecimal.ofWorking(
+                BigDecimal.ZERO, errX, context.budget.decimalPrecision, workMc.precision, context.budget, approxProvenanceFor(x, context),
+            )
+        }
+
+        val maxAbs = bd.abs().add(errX, errMc)
+        val margin = BigDecimal.ONE.subtract(maxAbs.multiply(maxAbs, errMc), MathContext(8, RoundingMode.FLOOR))
+        if (errX.signum() > 0 && margin.signum() <= 0) {
+            context.noteRequiredWorkingPrecision(workMc.precision + 64)
+            return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
+        }
+
+        val res: BigDecimal = if (bd.abs().compareTo(BigDecimal("0.25")) <= 0) {
+            BigDecimalMath.atanhSmall(bd, workMc, context)
+                ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                    ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+        } else {
+            val extMc = MathContext(workMc.precision + 10, RoundingMode.HALF_EVEN)
+            val ratio = BigDecimal.ONE.add(bd, extMc).divide(BigDecimal.ONE.subtract(bd, extMc), extMc)
+            val lnRatio = BigDecimalMath.ln(ratio, extMc, context)
+                ?: return context.checkpoint()?.let { MathResult.Failure(it) }
+                    ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+            lnRatio.divide(MathConstants.TWO, workMc)
+        }
+
+        val propErr = if (errX.signum() == 0) BigDecimal.ZERO else errX.divide(margin, errMc)
+        val totalErr = propErr.add(TWO.multiply(ApproxDecimal.halfUlp(res, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = res,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
+    }
+
+    /** Coefficiente binomiale esatto `nCr(n, k)`. */
+    fun nCr(n: NumericValue, k: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        if (n !is ExactNumber || k !is ExactNumber) {
+            return MathResult.Failure(MathError.DomainError(DomainErrorKind.INVALID_COMBINATORICS))
+        }
+        return ExactArithmetic.nCr(n, k, context)
+    }
+
+    /** Disposizioni semplici esatte `nPr(n, k)`. */
+    fun nPr(n: NumericValue, k: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        if (n !is ExactNumber || k !is ExactNumber) {
+            return MathResult.Failure(MathError.DomainError(DomainErrorKind.INVALID_COMBINATORICS))
+        }
+        return ExactArithmetic.nPr(n, k, context)
+    }
+
+    private fun exactPowerOfTwoExponent(x: ExactNumber): Int? {
+        if (x == ExactInteger.ONE) return 0
+        if (x is ExactInteger && x.value.signum() > 0 && x.value.bitCount() == 1) {
+            return x.value.lowestSetBit
+        }
+        if (x is ExactRational && x.numerator == BigInteger.ONE && x.denominator.bitCount() == 1) {
+            return -x.denominator.lowestSetBit
+        }
+        return null
+    }
+
     private fun convertFromRadians(rad: BigDecimal, unit: AngleUnit, mc: MathContext): BigDecimal =
         when (unit) {
             AngleUnit.RADIANS -> rad

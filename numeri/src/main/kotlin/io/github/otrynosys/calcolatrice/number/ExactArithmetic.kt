@@ -509,6 +509,102 @@ object ExactArithmetic {
         return result
     }
 
+    /**
+     * Coefficiente binomiale esatto `nCr(n, k) = n! / (k! (n - k)!)` per interi `0 <= k <= n`,
+     * con simmetria `min(k, n - k)`, controllo preventivo dei bit e checkpoint cooperativo.
+     */
+    fun nCr(
+        n: ExactNumber,
+        k: ExactNumber,
+        context: ExecutionContext = ExecutionContext(),
+    ): MathResult<ExactInteger> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        if (n !is ExactInteger || k !is ExactInteger) {
+            return MathResult.Failure(MathError.DomainError(DomainErrorKind.INVALID_COMBINATORICS))
+        }
+        checkOperand(n, context.budget)?.let { return it }
+        checkOperand(k, context.budget)?.let { return it }
+        if (n.signum < 0 || k.signum < 0 || k.value > n.value) {
+            return MathResult.Failure(MathError.DomainError(DomainErrorKind.INVALID_COMBINATORICS))
+        }
+        val nVal = n.value
+        val kVal = k.value
+        val mBig = kVal.min(nVal.subtract(kVal))
+        if (mBig.signum() == 0) return MathResult.Success(ExactInteger.ONE)
+        if (mBig == BigInteger.ONE) return checkedInteger(nVal, context.budget)
+        if (mBig > MAX_INT_BIG) {
+            return exactOverflow(ExactResource.INTEGER_BITS, context.budget.maxExactIntegerBits)
+        }
+        val m = mBig.toInt()
+        val bitLimit = context.budget.maxExactIntegerBits
+        var result = BigInteger.ONE
+        for (i in 1..m) {
+            if ((i and 63) == 0) {
+                context.checkpoint()?.let { return MathResult.Failure(it) }
+            }
+            val factor = nVal.subtract(BigInteger.valueOf((m - i).toLong()))
+            val div = BigInteger.valueOf(i.toLong())
+            val g = result.gcd(div)
+            val reducedRes = if (g == BigInteger.ONE) result else result.divide(g)
+            val reducedDiv = if (g == BigInteger.ONE) div else div.divide(g)
+            val reducedFactor = if (reducedDiv == BigInteger.ONE) factor else factor.divide(reducedDiv)
+            val estBits = reducedRes.bitLength().toLong() + reducedFactor.bitLength().toLong() - 1L
+            if (estBits > bitLimit) {
+                return exactOverflow(ExactResource.INTEGER_BITS, bitLimit)
+            }
+            result = reducedRes.multiply(reducedFactor)
+            if (result.bitLength() > bitLimit) {
+                return exactOverflow(ExactResource.INTEGER_BITS, bitLimit)
+            }
+        }
+        return checkedInteger(result, context.budget)
+    }
+
+    /**
+     * Disposizioni semplici esatte `nPr(n, k) = n! / (n - k)!` per interi `0 <= k <= n`,
+     * con controllo preventivo dei bit e checkpoint cooperativo.
+     */
+    fun nPr(
+        n: ExactNumber,
+        k: ExactNumber,
+        context: ExecutionContext = ExecutionContext(),
+    ): MathResult<ExactInteger> {
+        context.checkpoint()?.let { return MathResult.Failure(it) }
+        if (n !is ExactInteger || k !is ExactInteger) {
+            return MathResult.Failure(MathError.DomainError(DomainErrorKind.INVALID_COMBINATORICS))
+        }
+        checkOperand(n, context.budget)?.let { return it }
+        checkOperand(k, context.budget)?.let { return it }
+        if (n.signum < 0 || k.signum < 0 || k.value > n.value) {
+            return MathResult.Failure(MathError.DomainError(DomainErrorKind.INVALID_COMBINATORICS))
+        }
+        val nVal = n.value
+        val kVal = k.value
+        if (kVal.signum() == 0) return MathResult.Success(ExactInteger.ONE)
+        if (kVal == BigInteger.ONE) return checkedInteger(nVal, context.budget)
+        if (kVal > MAX_INT_BIG) {
+            return exactOverflow(ExactResource.INTEGER_BITS, context.budget.maxExactIntegerBits)
+        }
+        val kInt = kVal.toInt()
+        val bitLimit = context.budget.maxExactIntegerBits
+        var result = BigInteger.ONE
+        for (i in 0 until kInt) {
+            if ((i and 63) == 0) {
+                context.checkpoint()?.let { return MathResult.Failure(it) }
+            }
+            val factor = nVal.subtract(BigInteger.valueOf(i.toLong()))
+            val estBits = result.bitLength().toLong() + factor.bitLength().toLong() - 1L
+            if (estBits > bitLimit) {
+                return exactOverflow(ExactResource.INTEGER_BITS, bitLimit)
+            }
+            result = result.multiply(factor)
+            if (result.bitLength() > bitLimit) {
+                return exactOverflow(ExactResource.INTEGER_BITS, bitLimit)
+            }
+        }
+        return checkedInteger(result, context.budget)
+    }
+
     private fun checkOperand(value: ExactNumber, budget: ComputationBudget): MathResult.Failure? = when (value) {
         is ExactInteger -> if (value.magnitudeBits > budget.maxExactIntegerBits) {
             exactOverflow(ExactResource.INTEGER_BITS, budget.maxExactIntegerBits)

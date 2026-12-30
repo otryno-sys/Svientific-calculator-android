@@ -46,6 +46,11 @@ data class CalculatorUiState(
     val memory: NumericValue? = null,
     val displayMode: DisplayMode = DisplayMode.DEC,
     val showFullPrecision: Boolean = false,
+    val precisionDigits: Int = if (showFullPrecision) {
+        ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
+    } else {
+        ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
+    },
     val angleUnit: AngleUnit = AngleUnit.RADIANS,
     val history: List<CalculationHistoryEntry> = emptyList(),
     val isProcedureVisible: Boolean = false,
@@ -80,16 +85,20 @@ data class CalculatorSessionSnapshot(
     val historyResults: List<String> = emptyList(),
     val traceLevel: String = TraceLevel.ESSENTIAL.name,
     val errorMessage: String? = null,
+    val precisionDigits: Int? = null,
 ) {
     fun toUiState(): CalculatorUiState {
         val mode = if (displayMode == DisplayMode.FRAZ.name) DisplayMode.FRAZ else DisplayMode.DEC
         val unit = if (angleUnit == AngleUnit.DEGREES.name) AngleUnit.DEGREES else AngleUnit.RADIANS
         val level = TraceLevel.entries.firstOrNull { it.name == traceLevel } ?: TraceLevel.ESSENTIAL
         val lastValue = decodeNumeric(lastResultNum, lastResultDen)
-        val sigDigits = if (showFullPrecision) {
-            ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
-        } else {
-            ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
+        val sigDigits = when (precisionDigits) {
+            10, 34, 100 -> precisionDigits
+            else -> if (showFullPrecision) {
+                ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
+            } else {
+                ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
+            }
         }
         val formattedResult = if (lastValue != null) {
             ExactResultFormatter.format(lastValue, mode, approxSignificantDigits = sigDigits) ?: ""
@@ -111,7 +120,8 @@ data class CalculatorSessionSnapshot(
             ans = decodeNumeric(ansNum, ansDen),
             memory = decodeNumeric(memoryNum, memoryDen),
             displayMode = mode,
-            showFullPrecision = showFullPrecision,
+            showFullPrecision = sigDigits > ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS,
+            precisionDigits = sigDigits,
             angleUnit = unit,
             history = restoredHistory,
             traceLevel = level,
@@ -144,6 +154,7 @@ data class CalculatorSessionSnapshot(
                 historyResults = state.history.map { it.result },
                 traceLevel = state.traceLevel.name,
                 errorMessage = state.errorMessage,
+                precisionDigits = state.precisionDigits,
             )
         }
 
@@ -239,9 +250,15 @@ class CalculatorController(
     private var lastEvaluationContext: LastEvaluationContext? = null
 
     @Volatile
-    var state: CalculatorUiState = initialState ?: CalculatorUiState(
-        displayMode = displayModeStorage.load(),
-    )
+    var state: CalculatorUiState = initialState ?: run {
+        val loadedPrecision = displayModeStorage.loadPrecisionDigits()
+        CalculatorUiState(
+            displayMode = displayModeStorage.load(),
+            angleUnit = displayModeStorage.loadAngleUnit(),
+            showFullPrecision = loadedPrecision > ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS,
+            precisionDigits = loadedPrecision,
+        )
+    }
         private set
 
     fun append(snippet: String) {
@@ -471,7 +488,7 @@ class CalculatorController(
         val formatted = ExactResultFormatter.format(
             value = last,
             mode = mode,
-            approxSignificantDigits = approxDigitsFor(state.showFullPrecision),
+            approxSignificantDigits = state.precisionDigits,
         )
         if (formatted != null) {
             updateState(
@@ -500,20 +517,63 @@ class CalculatorController(
      */
     fun togglePrecisionMode() {
         val nextFull = !state.showFullPrecision
+        val nextDigits = approxDigitsFor(nextFull)
+        setPrecisionPreset(nextDigits, reevaluateIfNeeded = false)
+    }
+
+    /**
+     * Cicla la precisione decimale configurata: 10 → 34 → 100 → 10 cifre significative.
+     * Da 10 a 34 riformatta senza ricalcolare; passando a 100 cifre, se l'ultimo risultato
+     * approssimato è stato calcolato a 34 cifre, ricalcola con budget a 100 cifre.
+     */
+    fun cyclePrecisionPreset() {
+        val nextDigits = when (state.precisionDigits) {
+            ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS -> ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
+            ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS -> ComputationBudget.MAX_DECIMAL_PRECISION
+            else -> ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
+        }
+        setPrecisionPreset(nextDigits, reevaluateIfNeeded = true)
+    }
+
+    fun setPrecisionPreset(digits: Int, reevaluateIfNeeded: Boolean = true) {
+        val sanitized = when (digits) {
+            10, 34, 100 -> digits
+            else -> ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
+        }
+        displayModeStorage.savePrecisionDigits(sanitized)
+        val nextFull = sanitized > ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS
         val last = state.lastResult
         if (last == null) {
-            updateState(state.copy(showFullPrecision = nextFull, statusMessage = null))
+            updateState(
+                state.copy(
+                    showFullPrecision = nextFull,
+                    precisionDigits = sanitized,
+                    statusMessage = null,
+                ),
+            )
+            return
+        }
+        if (reevaluateIfNeeded && last is ApproxDecimal && last.precision < sanitized && lastEvaluationContext != null) {
+            updateState(
+                state.copy(
+                    showFullPrecision = nextFull,
+                    precisionDigits = sanitized,
+                    statusMessage = null,
+                ),
+            )
+            evaluate()
             return
         }
         val formatted = ExactResultFormatter.format(
             value = last,
             mode = state.displayMode,
-            approxSignificantDigits = approxDigitsFor(nextFull),
+            approxSignificantDigits = sanitized,
         )
         if (formatted != null) {
             updateState(
                 state.copy(
                     showFullPrecision = nextFull,
+                    precisionDigits = sanitized,
                     result = formatted,
                     errorMessage = null,
                     statusMessage = null,
@@ -523,6 +583,7 @@ class CalculatorController(
             updateState(
                 state.copy(
                     showFullPrecision = nextFull,
+                    precisionDigits = sanitized,
                     result = "",
                     errorMessage = "Risultato troppo lungo da visualizzare.",
                     statusMessage = null,
@@ -537,6 +598,7 @@ class CalculatorController(
             AngleUnit.RADIANS -> AngleUnit.DEGREES
             AngleUnit.DEGREES -> AngleUnit.RADIANS
         }
+        displayModeStorage.saveAngleUnit(nextUnit)
         val label = if (nextUnit == AngleUnit.RADIANS) "Radianti (RAD)" else "Gradi (DEG)"
         updateState(state.copy(angleUnit = nextUnit, statusMessage = "Angoli: $label."))
     }
@@ -577,7 +639,7 @@ class CalculatorController(
             return
         }
         val current = state.memory ?: ExactInteger.ZERO
-        val ctx = ExecutionContext(budget = budget)
+        val ctx = ExecutionContext(budget = effectiveBudget())
         val op = if (subtract) {
             io.github.otrynosys.calcolatrice.expression.BinaryOp.SUB
         } else {
@@ -658,6 +720,7 @@ class CalculatorController(
             ans = state.ans,
             memory = state.memory,
         )
+        val activeBudget = effectiveBudget()
         cancelTraceRunning()
         val traceId = traceRequestCounter.incrementAndGet()
         val token = CancellationToken()
@@ -675,7 +738,7 @@ class CalculatorController(
             val traced = ScientificEvaluator.evaluateWithTrace(
                 input = expr,
                 env = env,
-                budget = budget,
+                budget = activeBudget,
                 cancellation = token,
             )
             uiExecutor.execute {
@@ -708,6 +771,7 @@ class CalculatorController(
             displayMode = state.displayMode,
             showFullPrecision = state.showFullPrecision,
         )
+        val activeBudget = effectiveBudget()
         cancelRunning()
         cancelTraceRunning()
 
@@ -726,7 +790,7 @@ class CalculatorController(
         )
 
         workerExecutor.execute {
-            val context = ExecutionContext(budget = budget, cancellation = token)
+            val context = ExecutionContext(budget = activeBudget, cancellation = token)
             val outcome = ScientificEvaluator.evaluate(expr, env, context)
 
             uiExecutor.execute {
@@ -738,7 +802,7 @@ class CalculatorController(
                         val formatted = ExactResultFormatter.format(
                             value = value,
                             mode = state.displayMode,
-                            approxSignificantDigits = approxDigitsFor(state.showFullPrecision),
+                            approxSignificantDigits = state.precisionDigits,
                         )
                         if (formatted != null) {
                             val newEntry = CalculationHistoryEntry(
@@ -799,6 +863,16 @@ class CalculatorController(
         }
     }
 
+    private fun effectiveBudget(): ComputationBudget {
+        val targetPrecision = maxOf(budget.decimalPrecision, state.precisionDigits)
+            .coerceAtMost(ComputationBudget.MAX_DECIMAL_PRECISION)
+        return if (targetPrecision == budget.decimalPrecision) {
+            budget
+        } else {
+            budget.copy(decimalPrecision = targetPrecision)
+        }
+    }
+
     private fun approxDigitsFor(showFull: Boolean): Int =
         if (showFull) {
             ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
@@ -830,20 +904,32 @@ class CalculatorController(
 
         /** Token di funzione/operatore eliminabili in blocco con un singolo tap di Canc (dal più lungo). */
         private val BACKSPACE_TOKENS: List<String> = listOf(
+            "asinh(",
+            "acosh(",
+            "atanh(",
             " mod ",
             "asin(",
             "acos(",
             "atan(",
+            "sinh(",
+            "cosh(",
+            "tanh(",
             "sqrt(",
             "cbrt(",
+            "log2(",
+            "comb(",
+            "perm(",
             "sin(",
             "cos(",
             "tan(",
             "abs(",
             "exp(",
             "log(",
+            "nCr(",
+            "nPr(",
             "ln(",
             "Ans",
+            "phi",
         )
     }
 }

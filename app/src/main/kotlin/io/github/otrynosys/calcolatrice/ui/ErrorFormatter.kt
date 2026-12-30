@@ -30,6 +30,10 @@ object ErrorFormatter {
                 "Fuori dominio: il logaritmo richiede un argomento strettamente positivo."
             DomainErrorKind.TRIG_OUT_OF_DOMAIN ->
                 "Fuori dominio per la funzione trigonometrica."
+            DomainErrorKind.HYPERBOLIC_OUT_OF_DOMAIN ->
+                "Fuori dominio per la funzione iperbolica."
+            DomainErrorKind.INVALID_COMBINATORICS ->
+                "Combinatoria definita solo per interi con 0 ≤ k ≤ n."
             DomainErrorKind.NEGATIVE_BASE_NON_INTEGER_EXPONENT ->
                 "Fuori dominio: base negativa con esponente non intero."
         }

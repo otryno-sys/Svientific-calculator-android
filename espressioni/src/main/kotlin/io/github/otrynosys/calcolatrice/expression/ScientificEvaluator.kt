@@ -283,8 +283,8 @@ object ScientificEvaluator {
                     is SyntaxNode.Identifier -> {
                         when (current.kind) {
                             NameKind.CONSTANT -> {
-                                if (current.name == "e") {
-                                    when (val eRes = ScientificFunctions.e(context)) {
+                                when (current.name) {
+                                    "e" -> when (val eRes = ScientificFunctions.e(context)) {
                                         is MathResult.Success -> {
                                             values.addLast(eRes.value)
                                             if (trace != null) {
@@ -306,10 +306,35 @@ object ScientificEvaluator {
                                             return eRes
                                         }
                                     }
-                                } else {
-                                    val err = MathError.UnsupportedOperation(UnsupportedFeature.CONSTANT, current.name)
-                                    if (trace != null) recordErrorStep(trace, current, err)
-                                    return MathResult.Failure(err)
+
+                                    "phi" -> when (val phiRes = ScientificFunctions.phi(context)) {
+                                        is MathResult.Success -> {
+                                            values.addLast(phiRes.value)
+                                            if (trace != null) {
+                                                recordValueStep(
+                                                    trace = trace,
+                                                    category = StepCategory.CONSTANT,
+                                                    node = current,
+                                                    value = phiRes.value,
+                                                    description = "Sezione aurea φ = (1 + √5)/2 (approssimazione decimale)",
+                                                    essential = false,
+                                                    budget = context.budget,
+                                                )
+                                            }
+                                        }
+                                        is MathResult.Failure -> {
+                                            if (trace != null && phiRes.error !is MathError.Cancelled) {
+                                                recordErrorStep(trace, current, phiRes.error)
+                                            }
+                                            return phiRes
+                                        }
+                                    }
+
+                                    else -> {
+                                        val err = MathError.UnsupportedOperation(UnsupportedFeature.CONSTANT, current.name)
+                                        if (trace != null) recordErrorStep(trace, current, err)
+                                        return MathResult.Failure(err)
+                                    }
                                 }
                             }
 
@@ -415,10 +440,18 @@ object ScientificEvaluator {
                     }
 
                     is SyntaxNode.FunctionCall -> {
-                        if (current.arguments.size != 1) {
+                        val expected = expectedArity(current.name)
+                        if (current.arguments.size != expected) {
                             val err = MathError.DomainError(DomainErrorKind.INVALID_ARITY)
                             if (trace != null) recordErrorStep(trace, current, err)
                             return MathResult.Failure(err)
+                        }
+                        if (expected == 2) {
+                            frame.expanded = true
+                            frames.addLast(frame)
+                            frames.addLast(Frame(current.arguments[1], expanded = false))
+                            frames.addLast(Frame(current.arguments[0], expanded = false))
+                            continue
                         }
                         val argNode = current.arguments[0]
 
@@ -554,8 +587,14 @@ object ScientificEvaluator {
                         }
 
                         is SyntaxNode.FunctionCall -> {
-                            val arg = values.removeLast()
-                            evalFunction(current.name, arg, env.angleUnit, context)
+                            if (expectedArity(current.name) == 2) {
+                                val arg2 = values.removeLast()
+                                val arg1 = values.removeLast()
+                                evalBinaryFunction(current.name, arg1, arg2, context)
+                            } else {
+                                val arg = values.removeLast()
+                                evalFunction(current.name, arg, env.angleUnit, context)
+                            }
                         }
 
                         else -> error("Nodo non previsto in riduzione: $current")
@@ -731,7 +770,12 @@ object ScientificEvaluator {
                         }
                         "ln" -> if (isExact) "Logaritmo naturale esatto" else "Logaritmo naturale approssimato"
                         "log" -> if (isExact) "Logaritmo decimale esatto" else "Logaritmo decimale approssimato"
+                        "log2" -> if (isExact) "Logaritmo in base 2 esatto" else "Logaritmo in base 2 approssimato"
                         "exp" -> if (isExact) "Esponenziale esatto" else "Esponenziale approssimato"
+                        "sinh", "cosh", "tanh" -> if (isExact) "Valore iperbolico esatto di ${node.name}" else "Calcolo numerico iperbolico ${node.name}"
+                        "asinh", "acosh", "atanh" -> if (isExact) "Valore iperbolico inverso esatto di ${node.name}" else "Calcolo numerico iperbolico inverso ${node.name}"
+                        "nCr", "comb" -> "Calcolo esatto delle combinazioni C(n, k)"
+                        "nPr", "perm" -> "Calcolo esatto delle disposizioni P(n, k)"
                         "abs" -> if (isExact) "Valore assoluto esatto" else "Valore assoluto"
                         else -> "Valutazione ${node.name}"
                     }
@@ -809,6 +853,22 @@ object ScientificEvaluator {
         )
     }
 
+    private fun expectedArity(name: String): Int = when (name) {
+        "nCr", "nPr", "comb", "perm" -> 2
+        else -> 1
+    }
+
+    private fun evalBinaryFunction(
+        name: String,
+        arg1: NumericValue,
+        arg2: NumericValue,
+        context: ExecutionContext,
+    ): MathResult<NumericValue> = when (name) {
+        "nCr", "comb" -> ScientificFunctions.nCr(arg1, arg2, context)
+        "nPr", "perm" -> ScientificFunctions.nPr(arg1, arg2, context)
+        else -> MathResult.Failure(MathError.UnsupportedOperation(UnsupportedFeature.FUNCTION, name))
+    }
+
     private fun evalFunction(
         name: String,
         arg: NumericValue,
@@ -824,8 +884,15 @@ object ScientificEvaluator {
         "asin" -> ScientificFunctions.asin(arg, angleUnit, context)
         "acos" -> ScientificFunctions.acos(arg, angleUnit, context)
         "atan" -> ScientificFunctions.atan(arg, angleUnit, context)
+        "sinh" -> ScientificFunctions.sinh(arg, context)
+        "cosh" -> ScientificFunctions.cosh(arg, context)
+        "tanh" -> ScientificFunctions.tanh(arg, context)
+        "asinh" -> ScientificFunctions.asinh(arg, context)
+        "acosh" -> ScientificFunctions.acosh(arg, context)
+        "atanh" -> ScientificFunctions.atanh(arg, context)
         "ln" -> ScientificFunctions.ln(arg, context)
         "log" -> ScientificFunctions.log10(arg, context)
+        "log2" -> ScientificFunctions.log2(arg, context)
         "exp" -> ScientificFunctions.exp(arg, context)
         else -> MathResult.Failure(MathError.UnsupportedOperation(UnsupportedFeature.FUNCTION, name))
     }

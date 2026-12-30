@@ -16,19 +16,33 @@ object NameRegistry {
         "asin",
         "acos",
         "atan",
+        "sinh",
+        "cosh",
+        "tanh",
+        "asinh",
+        "acosh",
+        "atanh",
         "ln",
         "log",
+        "log2",
         "exp",
+        "nCr",
+        "nPr",
+        "comb",
+        "perm",
     )
 
-    /** Funzioni che ammettono la potenza abbreviata `f^n x` / `f^n(x)` nell'MVP (D12 + B1). */
+    /** Funzioni che ammettono la potenza abbreviata `f^n x` / `f^n(x)` (D12). */
     val powerShorthandFunctions: Set<String> = setOf(
         "sin",
         "cos",
         "tan",
+        "sinh",
+        "cosh",
+        "tanh",
     )
 
-    val constants: Set<String> = setOf("e")
+    val constants: Set<String> = setOf("e", "phi")
 
     val keywords: Set<String> = setOf("mod")
 

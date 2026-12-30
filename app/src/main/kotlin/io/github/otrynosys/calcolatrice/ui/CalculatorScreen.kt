@@ -37,6 +37,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +53,7 @@ import io.github.otrynosys.calcolatrice.number.DisplayMode
 
 private data class KeySpec(
     val label: String,
+    val contentDescription: String = label,
     val weight: Float = 1f,
     val primary: Boolean = false,
     val tonal: Boolean = false,
@@ -82,6 +87,7 @@ fun CalculatorScreen(
     onCopyProcedure: () -> Unit = {},
 ) {
     var isSecondary by rememberSaveable { mutableStateOf(false) }
+    var isHyperbolic by rememberSaveable { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
 
     val modeLabel = when (state.displayMode) {
@@ -93,74 +99,112 @@ fun CalculatorScreen(
         AngleUnit.DEGREES -> "DEG"
     }
 
-    val trigRow = if (isSecondary) {
-        listOf(
-            KeySpec("asin", tonal = true, onClick = { onAppend("asin(") }),
-            KeySpec("acos", tonal = true, onClick = { onAppend("acos(") }),
-            KeySpec("atan", tonal = true, onClick = { onAppend("atan(") }),
-            KeySpec("exp", tonal = true, onClick = { onAppend("exp(") }),
-            KeySpec("cbrt", tonal = true, onClick = { onAppend("cbrt(") }),
+    val trigRow = when {
+        isHyperbolic && isSecondary -> listOf(
+            KeySpec("asinh", "Seno iperbolico inverso", tonal = true, onClick = { onAppend("asinh(") }),
+            KeySpec("acosh", "Coseno iperbolico inverso", tonal = true, onClick = { onAppend("acosh(") }),
+            KeySpec("atanh", "Tangente iperbolica inversa", tonal = true, onClick = { onAppend("atanh(") }),
+            KeySpec("exp", "Esponenziale e elevato a", tonal = true, onClick = { onAppend("exp(") }),
+            KeySpec("cbrt", "Radice cubica", tonal = true, onClick = { onAppend("cbrt(") }),
         )
-    } else {
-        listOf(
-            KeySpec("sin", tonal = true, onClick = { onAppend("sin(") }),
-            KeySpec("cos", tonal = true, onClick = { onAppend("cos(") }),
-            KeySpec("tan", tonal = true, onClick = { onAppend("tan(") }),
-            KeySpec("ln", tonal = true, onClick = { onAppend("ln(") }),
-            KeySpec("log", tonal = true, onClick = { onAppend("log(") }),
+        isHyperbolic -> listOf(
+            KeySpec("sinh", "Seno iperbolico", tonal = true, onClick = { onAppend("sinh(") }),
+            KeySpec("cosh", "Coseno iperbolico", tonal = true, onClick = { onAppend("cosh(") }),
+            KeySpec("tanh", "Tangente iperbolica", tonal = true, onClick = { onAppend("tanh(") }),
+            KeySpec("log2", "Logaritmo in base 2", tonal = true, onClick = { onAppend("log2(") }),
+            KeySpec("φ", "Sezione aurea phi", tonal = true, onClick = { onAppend("phi") }),
+        )
+        isSecondary -> listOf(
+            KeySpec("asin", "Arcoseno", tonal = true, onClick = { onAppend("asin(") }),
+            KeySpec("acos", "Arcocoseno", tonal = true, onClick = { onAppend("acos(") }),
+            KeySpec("atan", "Arcotangente", tonal = true, onClick = { onAppend("atan(") }),
+            KeySpec("exp", "Esponenziale e elevato a", tonal = true, onClick = { onAppend("exp(") }),
+            KeySpec("cbrt", "Radice cubica", tonal = true, onClick = { onAppend("cbrt(") }),
+        )
+        else -> listOf(
+            KeySpec("sin", "Seno", tonal = true, onClick = { onAppend("sin(") }),
+            KeySpec("cos", "Coseno", tonal = true, onClick = { onAppend("cos(") }),
+            KeySpec("tan", "Tangente", tonal = true, onClick = { onAppend("tan(") }),
+            KeySpec("ln", "Logaritmo naturale", tonal = true, onClick = { onAppend("ln(") }),
+            KeySpec("log", "Logaritmo in base 10", tonal = true, onClick = { onAppend("log(") }),
+        )
+    }
+
+    val auxRow = when {
+        isHyperbolic -> listOf(
+            KeySpec("nCr", "Combinazioni n su k", tonal = true, onClick = { onAppend("nCr(") }),
+            KeySpec("nPr", "Disposizioni n su k", tonal = true, onClick = { onAppend("nPr(") }),
+            KeySpec(",", "Virgola separatore argomenti", tonal = true, onClick = { onAppend(",") }),
+            KeySpec("Ans", "Inserisci risultato precedente", tonal = true, onClick = onInsertAns),
+            KeySpec("HYP", "Disattiva funzioni iperboliche", primary = true, tonal = false, onClick = { isHyperbolic = false }),
+        )
+        isSecondary -> listOf(
+            KeySpec("log2", "Logaritmo in base 2", tonal = true, onClick = { onAppend("log2(") }),
+            KeySpec("φ", "Sezione aurea phi", tonal = true, onClick = { onAppend("phi") }),
+            KeySpec("nCr", "Combinazioni n su k", tonal = true, onClick = { onAppend("nCr(") }),
+            KeySpec("nPr", "Disposizioni n su k", tonal = true, onClick = { onAppend("nPr(") }),
+            KeySpec(",", "Virgola separatore argomenti", tonal = true, onClick = { onAppend(",") }),
+        )
+        else -> listOf(
+            KeySpec("√", "Radice quadrata", tonal = true, onClick = { onAppend("√(") }),
+            KeySpec("π", "Pi greco", tonal = true, onClick = { onAppend("π") }),
+            KeySpec("e", "Costante di Eulero e", tonal = true, onClick = { onAppend("e") }),
+            KeySpec("Ans", "Inserisci risultato precedente", tonal = true, onClick = onInsertAns),
+            KeySpec("HYP", "Attiva funzioni iperboliche e combinatoria", primary = false, tonal = true, onClick = { isHyperbolic = true }),
         )
     }
 
     val rows = listOf(
         listOf(
-            KeySpec("2nd", primary = isSecondary, tonal = !isSecondary, onClick = { isSecondary = !isSecondary }),
-            KeySpec("MC", tonal = true, onClick = onMemoryClear),
-            KeySpec("MR", tonal = true, onClick = onMemoryRecall),
-            KeySpec("M+", tonal = true, onClick = onMemoryAdd),
-            KeySpec("M-", tonal = true, onClick = onMemorySubtract),
+            KeySpec(
+                label = "2nd",
+                contentDescription = if (isSecondary) "Disattiva funzioni secondarie" else "Attiva funzioni secondarie",
+                primary = isSecondary,
+                tonal = !isSecondary,
+                onClick = { isSecondary = !isSecondary },
+            ),
+            KeySpec("MC", "Cancella memoria M", tonal = true, onClick = onMemoryClear),
+            KeySpec("MR", "Richiama memoria M", tonal = true, onClick = onMemoryRecall),
+            KeySpec("M+", "Aggiungi risultato alla memoria M", tonal = true, onClick = onMemoryAdd),
+            KeySpec("M-", "Sottrai risultato dalla memoria M", tonal = true, onClick = onMemorySubtract),
         ),
         trigRow,
+        auxRow,
         listOf(
-            KeySpec("√", tonal = true, onClick = { onAppend("√(") }),
-            KeySpec("π", tonal = true, onClick = { onAppend("π") }),
-            KeySpec("e", tonal = true, onClick = { onAppend("e") }),
-            KeySpec("Ans", tonal = true, onClick = onInsertAns),
-            KeySpec(angleLabel, tonal = true, onClick = onToggleAngleUnit),
-        ),
-        listOf(
-            KeySpec("C", tonal = true, onClick = onClear),
-            KeySpec("Canc", tonal = true, onClick = onBackspace),
-            KeySpec("(", tonal = true, onClick = { onAppend("(") }),
-            KeySpec(")", tonal = true, onClick = { onAppend(")") }),
-            KeySpec("abs", tonal = true, onClick = { onAppend("abs(") }),
+            KeySpec("C", "Pulisci tutto", tonal = true, onClick = onClear),
+            KeySpec("Canc", "Cancella ultimo carattere", tonal = true, onClick = onBackspace),
+            KeySpec("(", "Parentesi aperta", tonal = true, onClick = { onAppend("(") }),
+            KeySpec(")", "Parentesi chiusa", tonal = true, onClick = { onAppend(")") }),
+            KeySpec("abs", "Valore assoluto", tonal = true, onClick = { onAppend("abs(") }),
         ),
         listOf(
             KeySpec("7", onClick = { onAppend("7") }),
             KeySpec("8", onClick = { onAppend("8") }),
             KeySpec("9", onClick = { onAppend("9") }),
-            KeySpec("/", tonal = true, onClick = { onAppend("/") }),
-            KeySpec("mod", tonal = true, onClick = { onAppend(" mod ") }),
+            KeySpec("/", "Divisione", tonal = true, onClick = { onAppend("/") }),
+            KeySpec("mod", "Resto euclideo modulo", tonal = true, onClick = { onAppend(" mod ") }),
         ),
         listOf(
             KeySpec("4", onClick = { onAppend("4") }),
             KeySpec("5", onClick = { onAppend("5") }),
             KeySpec("6", onClick = { onAppend("6") }),
-            KeySpec("×", tonal = true, onClick = { onAppend("×") }),
-            KeySpec("^", tonal = true, onClick = { onAppend("^") }),
+            KeySpec("×", "Moltiplicazione", tonal = true, onClick = { onAppend("×") }),
+            KeySpec("^", "Elevamento a potenza", tonal = true, onClick = { onAppend("^") }),
         ),
         listOf(
             KeySpec("1", onClick = { onAppend("1") }),
             KeySpec("2", onClick = { onAppend("2") }),
             KeySpec("3", onClick = { onAppend("3") }),
-            KeySpec("-", tonal = true, onClick = { onAppend("-") }),
-            KeySpec("!", tonal = true, onClick = { onAppend("!") }),
+            KeySpec("-", "Sottrazione o meno", tonal = true, onClick = { onAppend("-") }),
+            KeySpec("!", "Fattoriale", tonal = true, onClick = { onAppend("!") }),
         ),
         listOf(
             KeySpec("0", onClick = { onAppend("0") }),
-            KeySpec(".", onClick = { onAppend(".") }),
-            KeySpec("+", tonal = true, onClick = { onAppend("+") }),
+            KeySpec(".", "Punto decimale", onClick = { onAppend(".") }),
+            KeySpec("+", "Addizione", tonal = true, onClick = { onAppend("+") }),
             KeySpec(
                 label = "Proced.",
+                contentDescription = if (state.isProcedureVisible) "Chiudi procedimento matematico" else "Mostra procedimento matematico",
                 primary = state.isProcedureVisible,
                 tonal = !state.isProcedureVisible,
                 onClick = {
@@ -168,7 +212,7 @@ fun CalculatorScreen(
                     onToggleProcedurePanel()
                 },
             ),
-            KeySpec("=", primary = true, onClick = onEvaluate),
+            KeySpec("=", "Calcola risultato", primary = true, onClick = onEvaluate),
         ),
     )
 
@@ -208,6 +252,7 @@ fun CalculatorScreen(
                         angleLabel = angleLabel,
                         showHistory = showHistory,
                         onToggleDisplayMode = onToggleDisplayMode,
+                        onToggleAngleUnit = onToggleAngleUnit,
                         onToggleHistory = { showHistory = !showHistory },
                         onRestoreHistory = { entry ->
                             onRestoreHistory(entry)
@@ -245,6 +290,7 @@ fun CalculatorScreen(
                         angleLabel = angleLabel,
                         showHistory = showHistory,
                         onToggleDisplayMode = onToggleDisplayMode,
+                        onToggleAngleUnit = onToggleAngleUnit,
                         onToggleHistory = { showHistory = !showHistory },
                         onRestoreHistory = { entry ->
                             onRestoreHistory(entry)
@@ -279,6 +325,7 @@ private fun CalculatorDisplay(
     angleLabel: String,
     showHistory: Boolean,
     onToggleDisplayMode: () -> Unit,
+    onToggleAngleUnit: () -> Unit,
     onToggleHistory: () -> Unit,
     onRestoreHistory: (CalculationHistoryEntry) -> Unit,
     onClearHistory: () -> Unit,
@@ -294,9 +341,14 @@ private fun CalculatorDisplay(
         color = MaterialTheme.colorScheme.onBackground,
         textAlign = TextAlign.End,
     )
-    val precisionLabel = if (state.showFullPrecision) "34 cifre" else "10 cifre"
+    val precisionLabel = "${state.precisionDigits} cifre"
     val memoryBadge = if (state.memory != null) " · M" else ""
     val historyLabel = if (state.history.isEmpty()) "Cron." else "Cron. (${state.history.size})"
+    val resultStyle = if (state.result.length > 36) {
+        MaterialTheme.typography.bodyLarge
+    } else {
+        MaterialTheme.typography.headlineSmall
+    }
 
     Column(
         modifier = modifier,
@@ -312,26 +364,49 @@ private fun CalculatorDisplay(
                     TextButton(
                         onClick = onToggleDisplayMode,
                         contentPadding = actionPadding,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Modalità formato $modeLabel, tocca per cambiare tra decimale e frazione"
+                        },
                     ) {
                         Text(text = modeLabel, maxLines = 1)
                     }
-                    Text(
-                        text = "· $angleLabel$memoryBadge",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
+                    TextButton(
+                        onClick = onToggleAngleUnit,
+                        contentPadding = actionPadding,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Unità angolare $angleLabel, tocca per cambiare tra radianti e gradi"
+                        },
+                    ) {
+                        Text(text = angleLabel, maxLines = 1)
+                    }
+                    if (memoryBadge.isNotEmpty()) {
+                        Text(
+                            text = memoryBadge,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Memoria M attiva"
+                            },
+                        )
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     TextButton(
                         onClick = onTogglePrecisionMode,
                         contentPadding = actionPadding,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Precisione $precisionLabel, tocca per cambiare tra 10, 34 e 100 cifre"
+                        },
                     ) {
                         Text(text = precisionLabel, maxLines = 1)
                     }
                     TextButton(
                         onClick = onToggleHistory,
                         contentPadding = actionPadding,
+                        modifier = Modifier.semantics {
+                            contentDescription = if (showHistory) "Chiudi cronologia calcoli" else "Apri cronologia calcoli"
+                        },
                     ) {
                         Text(text = historyLabel, maxLines = 1)
                     }
@@ -344,6 +419,9 @@ private fun CalculatorDisplay(
                 TextButton(
                     onClick = onPaste,
                     contentPadding = actionPadding,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Incolla espressione dagli appunti"
+                    },
                 ) {
                     Text(text = "Incolla", maxLines = 1)
                 }
@@ -351,6 +429,9 @@ private fun CalculatorDisplay(
                     onClick = onCopyExpression,
                     enabled = state.expression.isNotEmpty(),
                     contentPadding = actionPadding,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Copia espressione negli appunti"
+                    },
                 ) {
                     Text(text = "Copia espr.", maxLines = 1)
                 }
@@ -358,6 +439,9 @@ private fun CalculatorDisplay(
                     onClick = onCopyResult,
                     enabled = state.result.isNotEmpty(),
                     contentPadding = actionPadding,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Copia risultato negli appunti"
+                    },
                 ) {
                     Text(text = "Copia ris.", maxLines = 1)
                 }
@@ -440,7 +524,15 @@ private fun CalculatorDisplay(
                     onValueChange = onReplaceExpression,
                     textStyle = expressionTextStyle,
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics {
+                            contentDescription = if (state.expression.isEmpty()) {
+                                "Campo espressione vuoto"
+                            } else {
+                                "Espressione: ${state.expression}"
+                            }
+                        },
                     decorationBox = { innerTextField ->
                         Box(
                             modifier = Modifier.fillMaxWidth(),
@@ -465,22 +557,31 @@ private fun CalculatorDisplay(
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.End,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite },
                     )
                     state.errorMessage != null -> Text(
                         text = state.errorMessage,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.End,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite },
                     )
                     state.result.isNotEmpty() -> SelectionContainer {
                         Text(
                             text = state.result,
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = resultStyle,
                             color = MaterialTheme.colorScheme.primary,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics {
+                                    liveRegion = LiveRegionMode.Polite
+                                    contentDescription = "Risultato: ${state.result}"
+                                },
                         )
                     }
                 }
@@ -491,7 +592,9 @@ private fun CalculatorDisplay(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.End,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
             }
@@ -799,10 +902,13 @@ private fun CalculatorKey(
     modifier: Modifier = Modifier,
 ) {
     val padding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+    val accessibleModifier = modifier.semantics {
+        contentDescription = spec.contentDescription
+    }
     when {
         spec.primary -> Button(
             onClick = spec.onClick,
-            modifier = modifier,
+            modifier = accessibleModifier,
             contentPadding = padding,
         ) {
             Text(text = spec.label, maxLines = 1)
@@ -810,7 +916,7 @@ private fun CalculatorKey(
 
         spec.tonal -> FilledTonalButton(
             onClick = spec.onClick,
-            modifier = modifier,
+            modifier = accessibleModifier,
             contentPadding = padding,
         ) {
             Text(text = spec.label, maxLines = 1)
@@ -818,7 +924,7 @@ private fun CalculatorKey(
 
         else -> FilledTonalButton(
             onClick = spec.onClick,
-            modifier = modifier,
+            modifier = accessibleModifier,
             contentPadding = padding,
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = MaterialTheme.colorScheme.surfaceVariant,

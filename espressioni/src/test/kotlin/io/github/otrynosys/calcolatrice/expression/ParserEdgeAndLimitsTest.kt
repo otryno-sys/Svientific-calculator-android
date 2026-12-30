@@ -234,9 +234,12 @@ class ParserEdgeAndLimitsTest {
             (r3.error as MathError.SyntaxError).code,
         )
 
-        // Iperboliche rinviate (B1): sinh è classificato UNKNOWN, quindi `sinh(x)` = Mul(Id sinh, Id x)
+        // Funzioni iperboliche supportate (Operazione 100%): sinh(x) è una FunctionCall
         val r4 = ExpressionParser.parse("sinh(x)") as MathResult.Success
-        assertEquals("Mul(Id sinh, Id x)", r4.value.toString())
+        assertEquals("Call(sinh,[Id x])", r4.value.toString())
+        // Identificatore sconosciuto davanti a parentesi: moltiplicazione implicita
+        val r4Unknown = ExpressionParser.parse("foo(x)") as MathResult.Success
+        assertEquals("Mul(Id foo, Id x)", r4Unknown.value.toString())
 
         // Simbolo matematico × (U+00D7): stessa precedenza di *, nessuna ambiguità con x/xy
         assertEquals("Mul(Div(Num 1, Num 2), Id x)", (ExpressionParser.parse("1/2×x") as MathResult.Success).value.toString())

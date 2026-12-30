@@ -80,6 +80,8 @@ class CalculatorViewModel(
 
     fun togglePrecisionMode() = controller.togglePrecisionMode()
 
+    fun cyclePrecisionPreset() = controller.cyclePrecisionPreset()
+
     fun toggleAngleUnit() = controller.toggleAngleUnit()
 
     fun insertAns() = controller.insertAns()
@@ -122,6 +124,7 @@ class CalculatorViewModel(
         private const val KEY_MEM_DEN = "mem_den"
         private const val KEY_DISPLAY_MODE = "display_mode"
         private const val KEY_SHOW_FULL_PRECISION = "show_full_precision"
+        private const val KEY_PRECISION_DIGITS = "precision_digits"
         private const val KEY_ANGLE_UNIT = "angle_unit"
         private const val KEY_HISTORY_EXPRS = "history_exprs"
         private const val KEY_HISTORY_RESULTS = "history_results"
@@ -148,7 +151,13 @@ class CalculatorViewModel(
             displayModeStorage: DisplayModeStorage,
         ): CalculatorUiState {
             if (handle.get<Boolean>(KEY_HAS_STATE) != true) {
-                return CalculatorUiState(displayMode = displayModeStorage.load())
+                val loadedPrecision = displayModeStorage.loadPrecisionDigits()
+                return CalculatorUiState(
+                    displayMode = displayModeStorage.load(),
+                    angleUnit = displayModeStorage.loadAngleUnit(),
+                    showFullPrecision = loadedPrecision > io.github.otrynosys.calcolatrice.number.ExactResultFormatter.DEFAULT_APPROX_SIGNIFICANT_DIGITS,
+                    precisionDigits = loadedPrecision,
+                )
             }
             val snapshot = CalculatorSessionSnapshot(
                 expression = handle.get<String>(KEY_EXPRESSION) ?: "",
@@ -161,11 +170,12 @@ class CalculatorViewModel(
                 memoryDen = handle.get<String>(KEY_MEM_DEN),
                 displayMode = handle.get<String>(KEY_DISPLAY_MODE) ?: displayModeStorage.load().name,
                 showFullPrecision = handle.get<Boolean>(KEY_SHOW_FULL_PRECISION) ?: false,
-                angleUnit = handle.get<String>(KEY_ANGLE_UNIT) ?: io.github.otrynosys.calcolatrice.kernel.AngleUnit.RADIANS.name,
+                angleUnit = handle.get<String>(KEY_ANGLE_UNIT) ?: displayModeStorage.loadAngleUnit().name,
                 historyExpressions = handle.get<ArrayList<String>>(KEY_HISTORY_EXPRS) ?: emptyList(),
                 historyResults = handle.get<ArrayList<String>>(KEY_HISTORY_RESULTS) ?: emptyList(),
                 traceLevel = handle.get<String>(KEY_TRACE_LEVEL) ?: io.github.otrynosys.calcolatrice.kernel.TraceLevel.ESSENTIAL.name,
                 errorMessage = handle.get<String>(KEY_ERROR_MSG),
+                precisionDigits = handle.get<Int>(KEY_PRECISION_DIGITS),
             )
             return snapshot.toUiState()
         }
@@ -182,6 +192,7 @@ class CalculatorViewModel(
             handle[KEY_MEM_DEN] = snapshot.memoryDen
             handle[KEY_DISPLAY_MODE] = snapshot.displayMode
             handle[KEY_SHOW_FULL_PRECISION] = snapshot.showFullPrecision
+            handle[KEY_PRECISION_DIGITS] = snapshot.precisionDigits
             handle[KEY_ANGLE_UNIT] = snapshot.angleUnit
             handle[KEY_HISTORY_EXPRS] = ArrayList(snapshot.historyExpressions)
             handle[KEY_HISTORY_RESULTS] = ArrayList(snapshot.historyResults)

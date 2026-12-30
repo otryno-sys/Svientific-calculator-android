@@ -409,5 +409,53 @@ internal object BigDecimalMath {
         return res.round(mc)
     }
 
+    /**
+     * Serie di Taylor di `sinh(x) = x + x^3/3! + x^5/5! + ...` per `|x| <= 0.5`:
+     * evita qualsiasi cancellazione catastrofica in `(e^x - e^-x) / 2` vicino a 0.
+     */
+    fun sinhSmall(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
+        if (x.signum() == 0) return BigDecimal.ZERO
+        val workMc = MathContext(mc.precision + 10, RoundingMode.HALF_EVEN)
+        val x2 = x.multiply(x, workMc)
+        val tol = x.abs().multiply(tolerance(workMc.precision - 2), workMc)
+        val maxIter = context.budget.maxIterations.coerceAtLeast(2_000)
+        var term = x
+        var sum = x
+        for (k in 1..maxIter) {
+            if (context.checkpoint() != null) return null
+            val denom = BigDecimal.valueOf((2L * k) * (2L * k + 1L))
+            term = term.multiply(x2, workMc).divide(denom, workMc)
+            sum = sum.add(term, workMc)
+            if (term.abs().compareTo(tol) <= 0) {
+                return sum.round(mc)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Serie di Taylor di `atanh(x) = x + x^3/3 + x^5/5 + ...` per `|x| <= 0.25`:
+     * evita cancellazione vicino a 0 e converge rapidamente anche ad alta precisione.
+     */
+    fun atanhSmall(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
+        if (x.signum() == 0) return BigDecimal.ZERO
+        val workMc = MathContext(mc.precision + 10, RoundingMode.HALF_EVEN)
+        val x2 = x.multiply(x, workMc)
+        val tol = x.abs().multiply(tolerance(workMc.precision - 2), workMc)
+        val maxIter = context.budget.maxIterations.coerceAtLeast(4_000)
+        var term = x
+        var sum = x
+        for (k in 1..maxIter) {
+            if (context.checkpoint() != null) return null
+            term = term.multiply(x2, workMc)
+            val add = term.divide(BigDecimal.valueOf(2L * k + 1L), workMc)
+            sum = sum.add(add, workMc)
+            if (add.abs().compareTo(tol) <= 0) {
+                return sum.round(mc)
+            }
+        }
+        return null
+    }
+
     private fun tolerance(digits: Int): BigDecimal = BigDecimal.ONE.scaleByPowerOfTen(-digits)
 }
