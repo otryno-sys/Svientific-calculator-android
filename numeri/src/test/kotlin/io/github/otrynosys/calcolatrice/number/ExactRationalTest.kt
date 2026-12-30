@@ -19,11 +19,17 @@ class ExactRationalTest {
         assertEquals("-2/3", a.toString())
 
         val z = ExactRational.of(0, -42)
-        assertEquals(ExactRational.ZERO, z)
+        assertEquals(ExactInteger.ZERO, z)
+        assertTrue(z is ExactInteger)
         assertEquals(BigInteger.ZERO, z.numerator)
         assertEquals(BigInteger.ONE, z.denominator)
         assertTrue(z.isInteger)
         assertEquals("0", z.toString())
+
+        val i = ExactRational.of(-12, 4)
+        assertTrue(i is ExactInteger)
+        assertEquals(ExactInteger.of(-3), i)
+        assertEquals("-3", i.toString())
     }
 
     @Test

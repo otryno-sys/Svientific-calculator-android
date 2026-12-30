@@ -14,14 +14,14 @@ class DecimalLiteralParserTest {
 
     @Test
     fun `decimali finiti e notazione scientifica diventano razionali esatti`() {
-        assertEquals(MathResult.Success(ExactRational.of(1, 5)), DecimalLiteralParser.parse("0.2", defaultBudget))
-        assertEquals(MathResult.Success(ExactRational.of(1, 500)), DecimalLiteralParser.parse("2e-3", defaultBudget))
-        assertEquals(MathResult.Success(ExactRational.of(1, 500)), DecimalLiteralParser.parse("2E-3", defaultBudget))
-        assertEquals(MathResult.Success(ExactRational.of(1, 2)), DecimalLiteralParser.parse(".5", defaultBudget))
-        assertEquals(MathResult.Success(ExactRational.of(1_234_000)), DecimalLiteralParser.parse("12.34E+5", defaultBudget))
-        assertEquals(MathResult.Success(ExactRational.of(2_000)), DecimalLiteralParser.parse("2e3", defaultBudget))
-        assertEquals(MathResult.Success(ExactRational.of(2_000)), DecimalLiteralParser.parse("2e+3", defaultBudget))
-        assertEquals(MathResult.Success(ExactRational.ZERO), DecimalLiteralParser.parse("0.000e-9997", defaultBudget))
+        assertEquals(MathResult.Success(ExactNumber.of(1, 5)), DecimalLiteralParser.parse("0.2", defaultBudget))
+        assertEquals(MathResult.Success(ExactNumber.of(1, 500)), DecimalLiteralParser.parse("2e-3", defaultBudget))
+        assertEquals(MathResult.Success(ExactNumber.of(1, 500)), DecimalLiteralParser.parse("2E-3", defaultBudget))
+        assertEquals(MathResult.Success(ExactNumber.of(1, 2)), DecimalLiteralParser.parse(".5", defaultBudget))
+        assertEquals(MathResult.Success(ExactInteger.of(1_234_000)), DecimalLiteralParser.parse("12.34E+5", defaultBudget))
+        assertEquals(MathResult.Success(ExactInteger.of(2_000)), DecimalLiteralParser.parse("2e3", defaultBudget))
+        assertEquals(MathResult.Success(ExactInteger.of(2_000)), DecimalLiteralParser.parse("2e+3", defaultBudget))
+        assertEquals(MathResult.Success(ExactInteger.ZERO), DecimalLiteralParser.parse("0.000e-9997", defaultBudget))
     }
 
     @Test
@@ -58,18 +58,29 @@ class DecimalLiteralParserTest {
     }
 
     @Test
-    fun `superamento limite bit razionale produce ExactLimitExceeded`() {
-        val budget = ComputationBudget(maxExactRationalBits = 16)
-        val res = DecimalLiteralParser.parse("1e10", budget) // 10^10 > 2^16
-        assertTrue(res is MathResult.Failure)
-        val err = (res as MathResult.Failure).error
+    fun `superamento limite bit intero e razionale produce ExactLimitExceeded`() {
+        val intBudget = ComputationBudget(maxExactIntegerBits = 16)
+        val resInt = DecimalLiteralParser.parse("1e10", intBudget) // 10^10 > 2^16
+        assertTrue(resInt is MathResult.Failure)
+        assertEquals(
+            MathError.ExactLimitExceeded(
+                resource = ExactResource.INTEGER_BITS,
+                limit = 16,
+                approximationAvailable = false,
+            ),
+            (resInt as MathResult.Failure).error,
+        )
+
+        val ratBudget = ComputationBudget(maxExactRationalBits = 16)
+        val resRat = DecimalLiteralParser.parse("1e-10", ratBudget) // 10^-10, den = 10^10 > 2^16
+        assertTrue(resRat is MathResult.Failure)
         assertEquals(
             MathError.ExactLimitExceeded(
                 resource = ExactResource.RATIONAL_BITS,
                 limit = 16,
                 approximationAvailable = false,
             ),
-            err,
+            (resRat as MathResult.Failure).error,
         )
     }
 }

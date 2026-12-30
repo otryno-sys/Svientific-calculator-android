@@ -1,6 +1,6 @@
 package io.github.otrynosys.calcolatrice.expression
 
-import io.github.otrynosys.calcolatrice.number.ExactRational
+import io.github.otrynosys.calcolatrice.number.ExactNumber
 
 enum class UnaryOp { NEG, POS }
 
@@ -124,7 +124,7 @@ sealed class SyntaxNode private constructor(
         return sb.toString()
     }
 
-    class NumberLiteral(val value: ExactRational) : SyntaxNode(
+    class NumberLiteral(val value: ExactNumber) : SyntaxNode(
         children = EMPTY_CHILDREN,
         localHash = 31 * TAG_NUMBER + value.hashCode(),
     ) {

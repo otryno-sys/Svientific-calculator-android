@@ -5,7 +5,7 @@ import io.github.otrynosys.calcolatrice.kernel.ExecutionContext
 import io.github.otrynosys.calcolatrice.kernel.MathError
 import io.github.otrynosys.calcolatrice.kernel.MathResult
 import io.github.otrynosys.calcolatrice.kernel.SyntaxErrorCode
-import io.github.otrynosys.calcolatrice.number.ExactRational
+import io.github.otrynosys.calcolatrice.number.ExactNumber
 
 /** Punto di ingresso pubblico per il parsing delle espressioni (v2.5 §5). */
 object ExpressionParser {
@@ -272,7 +272,7 @@ internal class PrattParser(
             TokenType.MINUS -> {
                 advance()
                 val next = peek()
-                if (next.type == TokenType.NUMBER && next.numberValue == ExactRational.ONE) {
+                if (next.type == TokenType.NUMBER && next.numberValue == ExactNumber.ONE) {
                     throw ParseAbort(
                         MathError.SyntaxError(
                             code = SyntaxErrorCode.AmbiguousInverseTrigNotation,
@@ -294,7 +294,7 @@ internal class PrattParser(
                 if (inner is SyntaxNode.Unary &&
                     inner.op == UnaryOp.NEG &&
                     inner.operand is SyntaxNode.NumberLiteral &&
-                    inner.operand.value == ExactRational.ONE
+                    inner.operand.value == ExactNumber.ONE
                 ) {
                     throw ParseAbort(
                         MathError.SyntaxError(
@@ -562,7 +562,7 @@ internal class PrattParser(
         context.registerAstNode(position)?.let { throw ParseAbort(it) }
     }
 
-    private fun makeNumber(value: ExactRational, position: Int): SyntaxNode.NumberLiteral {
+    private fun makeNumber(value: ExactNumber, position: Int): SyntaxNode.NumberLiteral {
         checkNewNode(1, position)
         return SyntaxNode.NumberLiteral(value)
     }

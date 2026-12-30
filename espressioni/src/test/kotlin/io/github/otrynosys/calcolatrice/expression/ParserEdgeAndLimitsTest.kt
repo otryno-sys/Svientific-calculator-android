@@ -8,7 +8,7 @@ import io.github.otrynosys.calcolatrice.kernel.MathError
 import io.github.otrynosys.calcolatrice.kernel.MathResult
 import io.github.otrynosys.calcolatrice.kernel.MonotonicClock
 import io.github.otrynosys.calcolatrice.kernel.SyntaxErrorCode
-import io.github.otrynosys.calcolatrice.number.ExactRational
+import io.github.otrynosys.calcolatrice.number.ExactNumber
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -100,7 +100,7 @@ class ParserEdgeAndLimitsTest {
 
         assertNull(failureRef.get(), "Errore inatteso su stack 256KB: ${failureRef.get()}")
         assertEquals(
-            MathResult.Success(SyntaxNode.NumberLiteral(ExactRational.ONE)),
+            MathResult.Success(SyntaxNode.NumberLiteral(ExactNumber.ONE)),
             resultRef.get(),
         )
     }
@@ -108,9 +108,9 @@ class ParserEdgeAndLimitsTest {
     @Test
     fun `albero profondo 100000 nodi supporta equals, hashCode, format e toString iterativi`() {
         val depth = 100_000
-        var a: SyntaxNode = SyntaxNode.NumberLiteral(ExactRational.ONE)
-        var b: SyntaxNode = SyntaxNode.NumberLiteral(ExactRational.ONE)
-        var c: SyntaxNode = SyntaxNode.NumberLiteral(ExactRational.of(2))
+        var a: SyntaxNode = SyntaxNode.NumberLiteral(ExactNumber.ONE)
+        var b: SyntaxNode = SyntaxNode.NumberLiteral(ExactNumber.ONE)
+        var c: SyntaxNode = SyntaxNode.NumberLiteral(ExactNumber.of(2))
         repeat(depth - 1) {
             a = SyntaxNode.Unary(UnaryOp.NEG, a)
             b = SyntaxNode.Unary(UnaryOp.NEG, b)

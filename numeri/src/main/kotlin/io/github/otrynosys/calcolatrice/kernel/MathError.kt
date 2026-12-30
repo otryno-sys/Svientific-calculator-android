@@ -3,9 +3,9 @@ package io.github.otrynosys.calcolatrice.kernel
 /**
  * Errori tipizzati del motore (specifica v2.5, Sezioni 7.2 e 9).
  *
- * Contiene solo le categorie necessarie al lexer, al parser e alla lettura dei letterali
- * (Incarico 004). Le categorie della valutazione (dominio, errori numerici, ecc.) verranno
- * aggiunte con il valutatore.
+ * Contiene le categorie necessarie al lexer, al parser, alla lettura dei letterali
+ * e all'aritmetica esatta. Le categorie delle funzioni scientifiche e degli approssimati
+ * verranno aggiunte nei passi successivi.
  *
  * Le posizioni sono indici 0-based nel testo di ingresso, quando applicabili.
  */
@@ -17,6 +17,17 @@ sealed class MathError {
         val code: SyntaxErrorCode,
         override val position: Int,
         val detail: String? = null,
+    ) : MathError()
+
+    /** Divisione per zero, `mod 0`, oppure `0^k` con `k < 0` (v2.5 §7.2, §7.3.2). */
+    data class DivisionByZero(
+        override val position: Int? = null,
+    ) : MathError()
+
+    /** Argomento fuori dominio (v2.5 §7.2, §7.3.2). */
+    data class DomainError(
+        val kind: DomainErrorKind,
+        override val position: Int? = null,
     ) : MathError()
 
     /** Esponente di un letterale oltre `maxAbsExponent` (v2.5 §9.3). */
@@ -64,6 +75,8 @@ sealed class MathError {
 
     /** Restituisce lo stesso errore con la posizione indicata, se la categoria la prevede. */
     fun withPosition(position: Int): MathError = when (this) {
+        is DivisionByZero -> copy(position = position)
+        is DomainError -> copy(position = position)
         is ExponentLimitExceeded -> copy(position = position)
         is NumberScaleExceeded -> copy(position = position)
         is ExactLimitExceeded -> copy(position = position)
@@ -90,8 +103,14 @@ enum class SyntaxErrorCode {
     EmptyExpression,
 }
 
-/** Risorse del calcolo esatto. */
-enum class ExactResource { RATIONAL_BITS }
+/** Categorie di errore di dominio dell'aritmetica esatta. */
+enum class DomainErrorKind {
+    NEGATIVE_FACTORIAL,
+    NON_INTEGER_FACTORIAL,
+}
+
+/** Risorse del calcolo esatto (v2.5 §7.1). */
+enum class ExactResource { INTEGER_BITS, RATIONAL_BITS }
 
 /** Risorse del budget. */
 enum class BudgetResource { INPUT_CHARS, TOKENS, AST_NODES }

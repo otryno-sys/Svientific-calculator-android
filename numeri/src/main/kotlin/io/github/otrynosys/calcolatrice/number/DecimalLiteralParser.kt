@@ -9,7 +9,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 
 /**
- * Conversione di un letterale decimale finito nel razionale esatto corrispondente (D4),
+ * Conversione di un letterale decimale finito nel numero esatto corrispondente (D4),
  * con controlli **preventivi** su esponente, scala e dimensione in bit (v2.5 §9.3).
  *
  * Forma attesa (già validata dal lexer): `cifre[.cifre]` oppure `.cifre`, seguita
@@ -19,12 +19,12 @@ import kotlin.math.ceil
  * Ordine dei controlli, tutti prima di costruire `BigInteger`:
  * 1. lettura dell'esponente interrotta appena supera `maxAbsExponent` (memoria O(1));
  * 2. `|scala| <= maxDecimalScale`, con scala = cifre frazionarie − esponente;
- * 3. stima dei bit di numeratore e denominatore (prima della riduzione) `<= maxExactRationalBits`.
+ * 3. stima dei bit di numeratore e denominatore (prima della riduzione) entro `maxExactIntegerBits` / `maxExactRationalBits`.
  */
 object DecimalLiteralParser {
     private const val LOG2_10 = 3.321928094887362
 
-    fun parse(literal: String, budget: ComputationBudget): MathResult<ExactRational> {
+    fun parse(literal: String, budget: ComputationBudget): MathResult<ExactNumber> {
         val n = literal.length
         var i = 0
         val intStart = i
@@ -77,15 +77,16 @@ object DecimalLiteralParser {
                 break
             }
         }
-        if (firstNonZero < 0) return MathResult.Success(ExactRational.ZERO)
+        if (firstNonZero < 0) return MathResult.Success(ExactInteger.ZERO)
         val significantDigits = totalDigits - firstNonZero
 
         val numeratorBits = ceil(significantDigits * LOG2_10) + (if (scale < 0) ceil(-scale * LOG2_10) else 0.0)
         val denominatorBits = if (scale > 0) ceil(scale * LOG2_10) else 1.0
-        val limit = budget.maxExactRationalBits
+        val resource = if (scale <= 0) ExactResource.INTEGER_BITS else ExactResource.RATIONAL_BITS
+        val limit = if (scale <= 0) budget.maxExactIntegerBits else budget.maxExactRationalBits
         if (numeratorBits > limit || denominatorBits > limit) {
             return MathResult.Failure(
-                MathError.ExactLimitExceeded(ExactResource.RATIONAL_BITS, limit, approximationAvailable = false),
+                MathError.ExactLimitExceeded(resource, limit, approximationAvailable = false),
             )
         }
 
@@ -94,11 +95,35 @@ object DecimalLiteralParser {
         digits.append(literal, fracStart, fracEnd)
         val mantissa = BigInteger(digits.toString())
         val value = if (scale <= 0) {
-            ExactRational.of(mantissa.multiply(BigInteger.TEN.pow((-scale).toInt())), BigInteger.ONE)
+            ExactInteger.of(mantissa.multiply(BigInteger.TEN.pow((-scale).toInt())))
         } else {
-            ExactRational.of(mantissa, BigInteger.TEN.pow(scale.toInt()))
+            ExactNumber.of(mantissa, BigInteger.TEN.pow(scale.toInt()))
         }
-        return MathResult.Success(value)
+        return when (value) {
+            is ExactInteger -> if (value.magnitudeBits > budget.maxExactIntegerBits) {
+                MathResult.Failure(
+                    MathError.ExactLimitExceeded(
+                        ExactResource.INTEGER_BITS,
+                        budget.maxExactIntegerBits,
+                        approximationAvailable = false,
+                    ),
+                )
+            } else {
+                MathResult.Success(value)
+            }
+
+            is ExactRational -> if (value.maxComponentBits > budget.maxExactRationalBits) {
+                MathResult.Failure(
+                    MathError.ExactLimitExceeded(
+                        ExactResource.RATIONAL_BITS,
+                        budget.maxExactRationalBits,
+                        approximationAvailable = false,
+                    ),
+                )
+            } else {
+                MathResult.Success(value)
+            }
+        }
     }
 
     private fun isDigit(c: Char): Boolean = c in '0'..'9'

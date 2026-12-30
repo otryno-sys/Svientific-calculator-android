@@ -4,8 +4,7 @@ package io.github.otrynosys.calcolatrice.kernel
  * Configurazione immutabile dei limiti di calcolo (v2.5 §9.1).
  *
  * I valori predefiniti sono **provvisori**: non sono stati approvati né calibrati e andranno
- * fissati con benchmark su dispositivi reali (anche API 24). Contiene solo i limiti usati da
- * lexer, parser e lettura dei letterali.
+ * fissati con benchmark su dispositivi reali (anche API 24).
  */
 class ComputationBudget(
     val maxInputChars: Int = 1_000,
@@ -15,6 +14,7 @@ class ComputationBudget(
     val maxAstNodes: Int = 2_000,
     val maxAbsExponent: Int = 10_000,
     val maxDecimalScale: Int = 10_000,
+    val maxExactIntegerBits: Int = 65_536,
     val maxExactRationalBits: Int = 65_536,
     val timeoutMillis: Long = 10_000,
 ) {
@@ -29,6 +29,7 @@ class ComputationBudget(
         require(maxAstNodes > 0) { "maxAstNodes deve essere positivo" }
         require(maxAbsExponent >= 0) { "maxAbsExponent non può essere negativo" }
         require(maxDecimalScale >= 0) { "maxDecimalScale non può essere negativo" }
+        require(maxExactIntegerBits > 0) { "maxExactIntegerBits deve essere positivo" }
         require(maxExactRationalBits > 0) { "maxExactRationalBits deve essere positivo" }
         require(timeoutMillis in 1..MAX_TIMEOUT_MILLIS) { "timeoutMillis fuori intervallo" }
     }
