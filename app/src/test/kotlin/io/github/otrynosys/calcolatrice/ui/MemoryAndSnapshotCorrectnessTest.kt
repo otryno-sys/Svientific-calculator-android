@@ -28,7 +28,8 @@ class MemoryAndSnapshotCorrectnessTest {
         CalculatorController(
             budget = budget,
             workerExecutor = directExecutor,
-            mainExecutor = directExecutor,
+            uiExecutor = directExecutor,
+            onStateChanged = {},
         )
 
     @Test
@@ -36,14 +37,14 @@ class MemoryAndSnapshotCorrectnessTest {
         val controller = newController()
 
         // 1. Calcola 10^50 e memorizza in M
-        controller.onExpressionChanged("10^50")
+        controller.replaceExpression("10^50")
         controller.evaluate()
         controller.memoryAdd()
         val mInitial = controller.state.memory
         assertTrue(mInitial is ExactInteger)
 
         // 2. Calcola sqrt(2) e somma a M (10^50 + sqrt(2) a 34 cifre -> 1E+50 finalizzato con absError ~ 5E+16)
-        controller.onExpressionChanged("sqrt(2)")
+        controller.replaceExpression("sqrt(2)")
         controller.evaluate()
         controller.memoryAdd()
         val mAfterAdd = controller.state.memory
@@ -52,7 +53,7 @@ class MemoryAndSnapshotCorrectnessTest {
 
         // 3. Calcola 10^50 e sottrae da M -> cancellazione catastrofica (1E+50 - 10^50 = 0 con absError > 0):
         // DEVE fallire con errore esplicito e lasciare M INVARIATA a mAfterAdd!
-        controller.onExpressionChanged("10^50")
+        controller.replaceExpression("10^50")
         controller.evaluate()
         controller.memorySubtract()
 
