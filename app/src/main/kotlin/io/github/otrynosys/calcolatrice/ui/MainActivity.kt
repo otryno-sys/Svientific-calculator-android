@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
                     onToggleProcedurePanel = viewModel::toggleProcedurePanel,
                     onCloseProcedurePanel = viewModel::closeProcedurePanel,
                     onSelectTraceLevel = viewModel::setTraceLevel,
+                    onCopyProcedure = viewModel::copyProcedure,
                 )
             }
         }

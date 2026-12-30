@@ -68,6 +68,8 @@ class CalculatorViewModel(
 
     fun copyResult() = controller.copyResult()
 
+    fun copyProcedure() = controller.copyProcedure()
+
     fun backspace() = controller.backspace()
 
     fun clear() = controller.clear()

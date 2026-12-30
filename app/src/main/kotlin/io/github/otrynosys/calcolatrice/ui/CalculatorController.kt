@@ -365,6 +365,30 @@ class CalculatorController(
         )
     }
 
+    /**
+     * Copia il procedimento matematico corrente negli appunti nel livello selezionato
+     * senza ricalcolare e senza alterare risultato, `Ans`, `M` o cronologia.
+     */
+    fun copyProcedure() {
+        val trace = state.procedureTrace
+        if (trace == null) {
+            updateState(state.copy(statusMessage = "Nessun procedimento da copiare."))
+            return
+        }
+        val text = ProcedureFormatter.formatPlainText(
+            trace = trace,
+            level = state.traceLevel,
+            finalResult = state.result,
+            errorMessage = state.errorMessage,
+        )
+        val ok = clipboardGateway.writeText("Procedimento", text)
+        updateState(
+            state.copy(
+                statusMessage = if (ok) "Procedimento copiato." else "Impossibile copiare negli appunti.",
+            ),
+        )
+    }
+
     fun backspace() {
         cancelRunning()
         val current = state.expression

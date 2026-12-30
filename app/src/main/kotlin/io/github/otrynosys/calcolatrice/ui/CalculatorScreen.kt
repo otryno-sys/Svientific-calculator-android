@@ -1,6 +1,7 @@
 package io.github.otrynosys.calcolatrice.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -78,6 +79,7 @@ fun CalculatorScreen(
     onToggleProcedurePanel: () -> Unit = {},
     onCloseProcedurePanel: () -> Unit = {},
     onSelectTraceLevel: (TraceLevel) -> Unit = {},
+    onCopyProcedure: () -> Unit = {},
 ) {
     var isSecondary by rememberSaveable { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
@@ -182,25 +184,36 @@ fun CalculatorScreen(
                 .padding(10.dp),
         ) {
             val isLandscape = maxWidth > maxHeight
-            if (isLandscape) {
+            if (state.isProcedureVisible) {
+                // Modalità lettura a tutto schermo: il tastierino viene nascosto completamente
+                // sia in portrait sia in landscape, lasciando spazio massimo al procedimento.
+                ProcedureReadingScreen(
+                    state = state,
+                    modeLabel = modeLabel,
+                    angleLabel = angleLabel,
+                    isLandscape = isLandscape,
+                    onSelectTraceLevel = onSelectTraceLevel,
+                    onClose = onCloseProcedurePanel,
+                    onCopyProcedure = onCopyProcedure,
+                    onPaste = onPaste,
+                    onCopyExpression = onCopyExpression,
+                    onCopyResult = onCopyResult,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (isLandscape) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     CalculatorDisplay(
                         state = state,
                         modeLabel = modeLabel,
                         angleLabel = angleLabel,
-                        showHistory = showHistory && !state.isProcedureVisible,
+                        showHistory = showHistory,
                         onToggleDisplayMode = onToggleDisplayMode,
-                        onToggleHistory = {
-                            if (state.isProcedureVisible) onCloseProcedurePanel()
-                            showHistory = !showHistory
-                        },
+                        onToggleHistory = { showHistory = !showHistory },
                         onRestoreHistory = { entry ->
                             onRestoreHistory(entry)
                             showHistory = false
                         },
                         onClearHistory = onClearHistory,
-                        onCloseProcedure = onCloseProcedurePanel,
-                        onSelectTraceLevel = onSelectTraceLevel,
                         onReplaceExpression = onReplaceExpression,
                         onPaste = onPaste,
                         onCopyExpression = onCopyExpression,
@@ -230,19 +243,14 @@ fun CalculatorScreen(
                         state = state,
                         modeLabel = modeLabel,
                         angleLabel = angleLabel,
-                        showHistory = showHistory && !state.isProcedureVisible,
+                        showHistory = showHistory,
                         onToggleDisplayMode = onToggleDisplayMode,
-                        onToggleHistory = {
-                            if (state.isProcedureVisible) onCloseProcedurePanel()
-                            showHistory = !showHistory
-                        },
+                        onToggleHistory = { showHistory = !showHistory },
                         onRestoreHistory = { entry ->
                             onRestoreHistory(entry)
                             showHistory = false
                         },
                         onClearHistory = onClearHistory,
-                        onCloseProcedure = onCloseProcedurePanel,
-                        onSelectTraceLevel = onSelectTraceLevel,
                         onReplaceExpression = onReplaceExpression,
                         onPaste = onPaste,
                         onCopyExpression = onCopyExpression,
@@ -274,8 +282,6 @@ private fun CalculatorDisplay(
     onToggleHistory: () -> Unit,
     onRestoreHistory: (CalculationHistoryEntry) -> Unit,
     onClearHistory: () -> Unit,
-    onCloseProcedure: () -> Unit,
-    onSelectTraceLevel: (TraceLevel) -> Unit,
     onReplaceExpression: (String) -> Unit,
     onPaste: () -> Unit,
     onCopyExpression: () -> Unit,
@@ -358,17 +364,7 @@ private fun CalculatorDisplay(
             }
         }
 
-        if (state.isProcedureVisible) {
-            ProcedurePanel(
-                state = state,
-                actionPadding = actionPadding,
-                onSelectTraceLevel = onSelectTraceLevel,
-                onClose = onCloseProcedure,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            )
-        } else if (showHistory) {
+        if (showHistory) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -504,31 +500,85 @@ private fun CalculatorDisplay(
 }
 
 @Composable
-private fun ProcedurePanel(
+private fun ProcedureReadingScreen(
     state: CalculatorUiState,
-    actionPadding: PaddingValues,
+    modeLabel: String,
+    angleLabel: String,
+    isLandscape: Boolean,
     onSelectTraceLevel: (TraceLevel) -> Unit,
     onClose: () -> Unit,
+    onCopyProcedure: () -> Unit,
+    onPaste: () -> Unit,
+    onCopyExpression: () -> Unit,
+    onCopyResult: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val trace = state.procedureTrace
-    Column(
-        modifier = modifier.verticalScroll(rememberScrollState()),
-    ) {
+    val actionPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+    val exprText = normalizeDisplayExpression(trace?.expression ?: state.expression)
+
+    Column(modifier = modifier) {
+        // Barra superiore: titolo + stato + pulsante "Proced." per uscire dalla modalità lettura.
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Procedimento",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = onClose, contentPadding = actionPadding) {
-                Text(text = "Chiudi", maxLines = 1)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Procedimento",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                )
+                Text(
+                    text = "$modeLabel · $angleLabel",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            Button(
+                onClick = onClose,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Text(text = "Proced.", maxLines = 1)
             }
         }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Riepilogo espressione e risultato (compatto in landscape per lasciare più altezza ai passaggi).
+        SelectionContainer {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = exprText,
+                    style = if (isLandscape) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (isLandscape) 2 else 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                when {
+                    state.errorMessage != null -> Text(
+                        text = state.errorMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    state.result.isNotEmpty() -> Text(
+                        text = "= ${state.result}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Selettore dei 3 livelli: Essenziale | Completo | Tecnico (senza ricalcolo).
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -559,36 +609,100 @@ private fun ProcedurePanel(
                 }
             }
         }
+
         Spacer(modifier = Modifier.height(6.dp))
 
-        when {
-            state.isTracingProcedure -> Text(
-                text = "Elaborazione procedimento…",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp),
-            )
+        // Barra comandi appunti (scorrimento orizzontale per evitare tagli su schermi stretti).
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilledTonalButton(
+                onClick = onCopyProcedure,
+                enabled = trace != null && !state.isTracingProcedure,
+                contentPadding = actionPadding,
+            ) {
+                Text(text = "Copia procedimento", maxLines = 1)
+            }
+            TextButton(
+                onClick = onPaste,
+                contentPadding = actionPadding,
+            ) {
+                Text(text = "Incolla", maxLines = 1)
+            }
+            TextButton(
+                onClick = onCopyExpression,
+                enabled = state.expression.isNotEmpty(),
+                contentPadding = actionPadding,
+            ) {
+                Text(text = "Copia espressione", maxLines = 1)
+            }
+            TextButton(
+                onClick = onCopyResult,
+                enabled = state.result.isNotEmpty(),
+                contentPadding = actionPadding,
+            ) {
+                Text(text = "Copia risultato", maxLines = 1)
+            }
+        }
 
-            trace == null || trace.steps.isEmpty() -> Text(
-                text = "Nessun passaggio intermedio disponibile.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp),
+        if (state.statusMessage != null) {
+            Text(
+                text = state.statusMessage,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
             )
+        }
 
-            else -> {
-                if (trace.truncated) {
-                    Text(
-                        text = "Traccia troncata al limite di ${trace.maxSteps} passaggi.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(bottom = 6.dp),
+        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+
+        // Area scorrevole verticalmente dedicata ai passaggi.
+        SelectionContainer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                when {
+                    state.isTracingProcedure -> Text(
+                        text = "Elaborazione procedimento…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp),
                     )
-                }
-                val visibleSteps = trace.stepsFor(state.traceLevel)
-                for (step in visibleSteps) {
-                    ProcedureStepRow(step = step, level = state.traceLevel)
-                    HorizontalDivider()
+
+                    trace == null || trace.steps.isEmpty() -> Text(
+                        text = "Nessun passaggio intermedio disponibile.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+
+                    else -> {
+                        if (trace.truncated) {
+                            Text(
+                                text = "Traccia troncata al limite di ${trace.maxSteps} passaggi.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(bottom = 6.dp),
+                            )
+                        }
+                        val visibleSteps = trace.stepsFor(state.traceLevel)
+                        for (step in visibleSteps) {
+                            ProcedureStepRow(step = step, level = state.traceLevel)
+                            HorizontalDivider()
+                        }
+                    }
                 }
             }
         }
@@ -630,22 +744,10 @@ private fun ProcedureStepRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (level == TraceLevel.TECHNICAL) {
-            val techParts = buildList {
-                step.internalType?.let { add("Tipo: $it") }
-                step.exactness?.let { add("Provenance: $it") }
-                step.approxReason?.let { add("Motivo: $it") }
-                step.workingPrecision?.let { wp ->
-                    val g = step.guardDigits
-                    add(if (g != null) "Precisione: $wp (guardia $g)" else "Precisione: $wp")
-                }
-                step.roundingMode?.let { add("Arrot.: $it") }
-                step.trigReduction?.let { tr ->
-                    add("Riduzione trig: π=${tr.piDigits} cifre, q=${tr.quotientDigits} cifre, r=${tr.reducedArgument}, affidabili=${tr.remainingReliableDigits}")
-                }
-            }
-            if (techParts.isNotEmpty()) {
+            val techText = ProcedureFormatter.formatTechnicalMetadata(step)
+            if (techText != null) {
                 Text(
-                    text = techParts.joinToString(" · "),
+                    text = techText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
