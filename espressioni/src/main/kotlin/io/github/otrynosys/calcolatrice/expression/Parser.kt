@@ -205,25 +205,46 @@ internal class PrattParser(
     }
 
     private fun parseGroup(): SyntaxNode {
-        val openTok = advance() // '('
+        val openPositions = ArrayDeque<Int>()
         val savedBareArg = bareArg
+        val savedDepth = depth
         bareArg = false
         try {
+            // Consuma iterativamente eventuali '(' consecutive evitando ~3 frame di stack per livello,
+            // preservando esattamente il conteggio `depth` e le posizioni d'errore originali.
+            while (peek().type == TokenType.LPAREN) {
+                val openTok = advance()
+                if (openPositions.isNotEmpty()) {
+                    depth++
+                    if (depth > context.budget.maxParserRecursionDepth) {
+                        throw ParseAbort(
+                            MathError.AstHeightExceeded(context.budget.maxParserRecursionDepth, openTok.position),
+                        )
+                    }
+                }
+                openPositions.addLast(openTok.position)
+            }
+
             val inner = parseExpr(0)
-            val closing = peek()
-            if (closing.type == TokenType.RPAREN) {
-                advance()
-                return inner
+
+            while (openPositions.isNotEmpty()) {
+                val openPos = openPositions.removeLast()
+                val closing = peek()
+                if (closing.type == TokenType.RPAREN) {
+                    advance()
+                } else if (closing.type == TokenType.END) {
+                    throw ParseAbort(
+                        MathError.SyntaxError(SyntaxErrorCode.MissingClosingParenthesis, openPos),
+                    )
+                } else {
+                    throw ParseAbort(
+                        MathError.SyntaxError(SyntaxErrorCode.UnexpectedToken, closing.position, closing.text),
+                    )
+                }
             }
-            if (closing.type == TokenType.END) {
-                throw ParseAbort(
-                    MathError.SyntaxError(SyntaxErrorCode.MissingClosingParenthesis, openTok.position),
-                )
-            }
-            throw ParseAbort(
-                MathError.SyntaxError(SyntaxErrorCode.UnexpectedToken, closing.position, closing.text),
-            )
+            return inner
         } finally {
+            depth = savedDepth
             bareArg = savedBareArg
         }
     }
