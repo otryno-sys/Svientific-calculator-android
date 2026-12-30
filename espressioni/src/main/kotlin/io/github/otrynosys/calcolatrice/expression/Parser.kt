@@ -57,9 +57,16 @@ internal class PrattParser(
     private fun parseExpr(minBp: Int): SyntaxNode {
         enterRecursion(peek().position)
         try {
-            var left = parseNud()
+            return parseLedLoop(parseNud(), minBp)
+        } finally {
+            depth--
+        }
+    }
 
-            while (true) {
+    private fun parseLedLoop(initialLeft: SyntaxNode, minBp: Int): SyntaxNode {
+        var left = initialLeft
+
+        while (true) {
                 val tok = peek()
                 when (tok.type) {
                     TokenType.NUMBER -> {
@@ -151,9 +158,6 @@ internal class PrattParser(
             }
 
             return left
-        } finally {
-            depth--
-        }
     }
 
     private fun parseNud(): SyntaxNode {
@@ -225,13 +229,17 @@ internal class PrattParser(
                 openPositions.addLast(openTok.position)
             }
 
-            val inner = parseExpr(0)
+            var expr = parseExpr(0)
 
             while (openPositions.isNotEmpty()) {
                 val openPos = openPositions.removeLast()
                 val closing = peek()
                 if (closing.type == TokenType.RPAREN) {
                     advance()
+                    if (openPositions.isNotEmpty()) {
+                        depth--
+                        expr = parseLedLoop(expr, 0)
+                    }
                 } else if (closing.type == TokenType.END) {
                     throw ParseAbort(
                         MathError.SyntaxError(SyntaxErrorCode.MissingClosingParenthesis, openPos),
@@ -242,7 +250,7 @@ internal class PrattParser(
                     )
                 }
             }
-            return inner
+            return expr
         } finally {
             depth = savedDepth
             bareArg = savedBareArg
