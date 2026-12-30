@@ -34,6 +34,20 @@ object ProcedureFormatter {
             appendLine("Risultato: $finalResult")
         }
         appendLine("Livello: ${levelLabel(level)}")
+        if (level == TraceLevel.TECHNICAL && trace.finalWorkingPrecision != null) {
+            val req = trace.requestedPrecision
+            val wp = trace.finalWorkingPrecision
+            val retrySuffix = if (trace.adaptiveRetries > 0) {
+                " · Retry adattivi: ${trace.adaptiveRetries}"
+            } else {
+                ""
+            }
+            if (req != null) {
+                appendLine("Precisione esecuzione: richiesta $req cifre · lavoro effettiva $wp cifre$retrySuffix")
+            } else {
+                appendLine("Precisione esecuzione: lavoro effettiva $wp cifre$retrySuffix")
+            }
+        }
         if (trace.truncated) {
             appendLine("Avviso: traccia troncata al limite di ${trace.maxSteps} passaggi.")
         }
@@ -54,6 +68,10 @@ object ProcedureFormatter {
         if (step.category == StepCategory.ERROR) {
             val formattedErr = step.error?.let { ErrorFormatter.format(it) } ?: step.description
             append("${step.index}. ${step.expression} -> Errore: $formattedErr")
+            if (level == TraceLevel.TECHNICAL && step.description.isNotBlank()) {
+                appendLine()
+                append("   Dettaglio: ${step.description}")
+            }
             return
         }
         val badge = when (step.exactness) {
@@ -83,10 +101,13 @@ object ProcedureFormatter {
             step.internalType?.let { add("Tipo: $it") }
             step.exactness?.let { add("Provenance: $it") }
             step.approxReason?.let { add("Motivo: $it") }
+            step.requestedPrecision?.let { req -> add("Richiesta: $req") }
             step.workingPrecision?.let { wp ->
                 val g = step.guardDigits
                 add(if (g != null) "Precisione: $wp (guardia $g)" else "Precisione: $wp")
             }
+            step.effectiveDigits?.let { eff -> add("Affidabili: $eff") }
+            step.uncertaintyText?.let { unc -> add("Incertezza: $unc") }
             step.roundingMode?.let { add("Arrot.: $it") }
             step.trigReduction?.let { tr ->
                 add("Riduzione trig: π=${tr.piDigits} cifre, q=${tr.quotientDigits} cifre, r=${tr.reducedArgument}, affidabili=${tr.remainingReliableDigits}")

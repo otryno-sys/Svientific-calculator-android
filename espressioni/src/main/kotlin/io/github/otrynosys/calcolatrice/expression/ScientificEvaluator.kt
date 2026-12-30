@@ -52,9 +52,9 @@ data class TracedEvaluation(
  */
 object ScientificEvaluator {
 
-    private const val INTERNAL_GUARD_DIGITS = 16
+    private const val MAX_ADAPTIVE_RETRIES = 4
 
-    private enum class FrameKind { NORMAL, LN_OF_EXP, PYTHAGOREAN_TRIG }
+    private enum class FrameKind { NORMAL, LN_OF_EXP, PYTHAGOREAN_TRIG, IDENTICAL_SUB }
 
     private class Frame(
         val node: SyntaxNode,
@@ -67,6 +67,94 @@ object ScientificEvaluator {
         node: SyntaxNode,
         env: EvaluationEnvironment = EvaluationEnvironment(),
         context: ExecutionContext = ExecutionContext(),
+    ): MathResult<NumericValue> {
+        val budget = context.budget
+        val maxAdaptive = budget.maxAdaptiveWorkingPrecision
+        var currentW = context.workingPrecision
+        var attemptCtx = context
+        var retries = 0
+
+        while (true) {
+            attemptCtx.trace?.setExecutionPrecision(
+                requested = budget.decimalPrecision,
+                working = currentW,
+                retries = retries,
+            )
+
+            val passResult = evaluateSinglePass(node, env, attemptCtx)
+
+            when (passResult) {
+                is MathResult.Success -> {
+                    val value = passResult.value
+                    if (value !is ApproxDecimal) {
+                        return passResult
+                    }
+                    when (val finalized = value.finalizeForOutput(budget)) {
+                        is MathResult.Success -> return finalized
+                        is MathResult.Failure -> {
+                            val err = finalized.error
+                            val canRetry = err is MathError.NumericalError &&
+                                err.kind == io.github.otrynosys.calcolatrice.kernel.NumericalErrorKind.PRECISION_LIMIT &&
+                                currentW < maxAdaptive &&
+                                retries < MAX_ADAPTIVE_RETRIES
+                            if (canRetry) {
+                                val nextW = chooseNextWorkingPrecision(currentW, attemptCtx.suggestedWorkingPrecision, maxAdaptive)
+                                if (nextW > currentW) {
+                                    retries++
+                                    currentW = nextW
+                                    attemptCtx.trace?.resetForAdaptiveRetry(retries, currentW)
+                                    attemptCtx = attemptCtx.withWorkingPrecision(currentW, attemptCtx.trace)
+                                    continue
+                                }
+                            }
+                            attemptCtx.trace?.let { tr ->
+                                val detail = "Precisione insufficiente anche a $currentW cifre di lavoro " +
+                                    "(affidabili: ${value.effectiveDigits}, richieste: ${budget.decimalPrecision}, " +
+                                    "incertezza: ${ApproxDecimal.formatUncertainty(value.absError)})"
+                                recordErrorStep(tr, node, err, detail)
+                            }
+                            return finalized
+                        }
+                    }
+                }
+
+                is MathResult.Failure -> {
+                    val err = passResult.error
+                    val canRetry = err is MathError.NumericalError &&
+                        err.kind == io.github.otrynosys.calcolatrice.kernel.NumericalErrorKind.PRECISION_LIMIT &&
+                        currentW < maxAdaptive &&
+                        retries < MAX_ADAPTIVE_RETRIES
+                    if (canRetry) {
+                        val nextW = chooseNextWorkingPrecision(currentW, attemptCtx.suggestedWorkingPrecision, maxAdaptive)
+                        if (nextW > currentW) {
+                            retries++
+                            currentW = nextW
+                            attemptCtx.trace?.resetForAdaptiveRetry(retries, currentW)
+                            attemptCtx = attemptCtx.withWorkingPrecision(currentW, attemptCtx.trace)
+                            continue
+                        }
+                    }
+                    return passResult
+                }
+            }
+        }
+    }
+
+    private fun chooseNextWorkingPrecision(
+        currentW: Int,
+        suggestedW: Int,
+        maxAdaptive: Int,
+    ): Int {
+        if (suggestedW > currentW) {
+            return suggestedW.coerceAtMost(maxAdaptive)
+        }
+        return maxOf(currentW * 2, currentW + 128).coerceAtMost(maxAdaptive)
+    }
+
+    private fun evaluateSinglePass(
+        node: SyntaxNode,
+        env: EvaluationEnvironment,
+        context: ExecutionContext,
     ): MathResult<NumericValue> {
         val trace = context.trace
         val frames = ArrayDeque<Frame>()
@@ -233,6 +321,21 @@ object ScientificEvaluator {
                             continue
                         }
 
+                        // Identità algebrica rigorosa: E - E = 0 quando i due operandi AST sono
+                        // strutturalmente identici. L'operando viene sempre valutato prima per
+                        // verificare eventuali errori di dominio, limiti o simboli sconosciuti.
+                        if (current.op == BinaryOp.SUB && current.left == current.right) {
+                            frames.addLast(
+                                Frame(
+                                    node = current,
+                                    expanded = true,
+                                    kind = FrameKind.IDENTICAL_SUB,
+                                ),
+                            )
+                            frames.addLast(Frame(current.left, expanded = false))
+                            continue
+                        }
+
                         frame.expanded = true
                         frames.addLast(frame)
                         frames.addLast(Frame(current.right, expanded = false))
@@ -343,6 +446,12 @@ object ScientificEvaluator {
                         } else {
                             MathResult.Success(ExactInteger.ONE)
                         }
+                    }
+
+                    FrameKind.IDENTICAL_SUB -> {
+                        // L'operando è già stato valutato e validato; scartiamo il valore e restituiamo 0 esatto.
+                        values.removeLast()
+                        MathResult.Success(ExactInteger.ZERO)
                     }
 
                     FrameKind.NORMAL -> when (current) {
@@ -483,6 +592,16 @@ object ScientificEvaluator {
                 budget = budget,
             )
 
+            FrameKind.IDENTICAL_SUB -> recordValueStep(
+                trace = trace,
+                category = StepCategory.IDENTITY,
+                node = node,
+                value = value,
+                description = "Identità algebrica x - x = 0 (operando verificato)",
+                essential = true,
+                budget = budget,
+            )
+
             FrameKind.NORMAL -> when (node) {
                 is SyntaxNode.Unary -> recordValueStep(
                     trace = trace,
@@ -580,7 +699,9 @@ object ScientificEvaluator {
             is ExactRational -> "ExactRational"
             is ApproxDecimal -> "ApproxDecimal"
         }
-        val isApprox = value is ApproxDecimal
+        val approx = value as? ApproxDecimal
+        val actualWorkPrec = approx?.workingPrecision
+        val actualGuard = actualWorkPrec?.let { (it - budget.decimalPrecision).coerceAtLeast(0) }
         trace.record(
             category = category,
             expression = ExpressionFormatter.format(node),
@@ -590,19 +711,27 @@ object ScientificEvaluator {
             exactness = value.provenance.exactness,
             approxReason = value.provenance.reasons.firstOrNull(),
             internalType = internalType,
-            workingPrecision = if (isApprox) budget.decimalPrecision + INTERNAL_GUARD_DIGITS else null,
-            guardDigits = if (isApprox) INTERNAL_GUARD_DIGITS else null,
-            roundingMode = if (isApprox) "HALF_EVEN (interno)" else null,
+            requestedPrecision = if (approx != null) budget.decimalPrecision else null,
+            workingPrecision = actualWorkPrec,
+            guardDigits = actualGuard,
+            effectiveDigits = approx?.effectiveDigits,
+            uncertaintyText = approx?.let { ApproxDecimal.formatUncertainty(it.absError) },
+            roundingMode = if (approx != null) "HALF_EVEN (interno)" else null,
             trigReduction = trigReduction,
         )
     }
 
-    private fun recordErrorStep(trace: TraceRecorder, node: SyntaxNode, error: MathError) {
+    private fun recordErrorStep(
+        trace: TraceRecorder,
+        node: SyntaxNode,
+        error: MathError,
+        description: String = error.javaClass.simpleName,
+    ) {
         trace.record(
             category = StepCategory.ERROR,
             expression = ExpressionFormatter.format(node),
             resultText = "Errore",
-            description = error.javaClass.simpleName,
+            description = description,
             essential = true,
             error = error,
         )

@@ -20,6 +20,7 @@ class ComputationBudget(
     val maxIterations: Int = 1_000,
     val timeoutMillis: Long = 10_000,
     val maxTraceSteps: Int = TraceRecorder.DEFAULT_MAX_STEPS,
+    val maxAdaptiveWorkingPrecision: Int = MAX_ADAPTIVE_WORKING_PRECISION,
 ) {
     init {
         require(maxInputChars > 0) { "maxInputChars deve essere positivo" }
@@ -40,6 +41,9 @@ class ComputationBudget(
         require(maxIterations > 0) { "maxIterations deve essere positivo" }
         require(timeoutMillis in 1..MAX_TIMEOUT_MILLIS) { "timeoutMillis fuori intervallo" }
         require(maxTraceSteps > 0) { "maxTraceSteps deve essere positivo" }
+        require(maxAdaptiveWorkingPrecision in decimalPrecision..MAX_ADAPTIVE_WORKING_PRECISION) {
+            "maxAdaptiveWorkingPrecision deve essere compreso tra $decimalPrecision e $MAX_ADAPTIVE_WORKING_PRECISION"
+        }
     }
 
     companion object {
@@ -48,6 +52,9 @@ class ComputationBudget(
 
         /** Precisione decimale massima configurabile: 100 cifre significative (D2). */
         const val MAX_DECIMAL_PRECISION: Int = 100
+
+        /** Precisione di lavoro massima raggiungibile in modalità adattiva (Incarico 013). */
+        const val MAX_ADAPTIVE_WORKING_PRECISION: Int = 5_000
 
         /** Evita l'overflow nella conversione in nanosecondi. */
         private const val MAX_TIMEOUT_MILLIS = Long.MAX_VALUE / 1_000_000L

@@ -92,11 +92,100 @@ internal object MathConstants {
         return extPi.divide(TWO, mc)
     }
 
-    fun e(mc: MathContext): BigDecimal = E_130.round(mc)
+    private const val FAST_CONST_DIGITS: Int = 130
 
-    fun ln2(mc: MathContext): BigDecimal = LN2_130.round(mc)
+    @Volatile
+    private var cachedE: Pair<Int, BigDecimal>? = null
 
-    fun ln10(mc: MathContext): BigDecimal = LN10_130.round(mc)
+    @Volatile
+    private var cachedLn2: Pair<Int, BigDecimal>? = null
+
+    @Volatile
+    private var cachedLn10: Pair<Int, BigDecimal>? = null
+
+    private val constLock = Any()
+
+    fun e(mc: MathContext): BigDecimal {
+        val p = mc.precision
+        if (p in 1..FAST_CONST_DIGITS) return E_130.round(mc)
+        val target = if (p == 0) FAST_CONST_DIGITS else p + 12
+        cachedE?.let { (cachedPrec, cachedVal) ->
+            if (cachedPrec >= target) return cachedVal.round(mc)
+        }
+        val computed = synchronized(constLock) {
+            cachedE?.let { (cachedPrec, cachedVal) ->
+                if (cachedPrec >= target) return@synchronized cachedVal
+            }
+            val workMc = MathContext(target + 16, java.math.RoundingMode.HALF_EVEN)
+            val valE = computeE(workMc)
+            cachedE = Pair(target, valE)
+            valE
+        }
+        return computed.round(mc)
+    }
+
+    fun ln2(mc: MathContext): BigDecimal {
+        val p = mc.precision
+        if (p in 1..FAST_CONST_DIGITS) return LN2_130.round(mc)
+        val target = if (p == 0) FAST_CONST_DIGITS else p + 12
+        cachedLn2?.let { (cachedPrec, cachedVal) ->
+            if (cachedPrec >= target) return@ln2 cachedVal.round(mc)
+        }
+        val computed = synchronized(constLock) {
+            cachedLn2?.let { (cachedPrec, cachedVal) ->
+                if (cachedPrec >= target) return@synchronized cachedVal
+            }
+            val workMc = MathContext(target + 16, java.math.RoundingMode.HALF_EVEN)
+            val valLn2 = BigDecimalMath.lnDirect(TWO, workMc)
+            cachedLn2 = Pair(target, valLn2)
+            valLn2
+        }
+        return computed.round(mc)
+    }
+
+    fun ln10(mc: MathContext): BigDecimal {
+        val p = mc.precision
+        if (p in 1..FAST_CONST_DIGITS) return LN10_130.round(mc)
+        val target = if (p == 0) FAST_CONST_DIGITS else p + 12
+        cachedLn10?.let { (cachedPrec, cachedVal) ->
+            if (cachedPrec >= target) return@ln10 cachedVal.round(mc)
+        }
+        val computed = synchronized(constLock) {
+            cachedLn10?.let { (cachedPrec, cachedVal) ->
+                if (cachedPrec >= target) return@synchronized cachedVal
+            }
+            val workMc = MathContext(target + 16, java.math.RoundingMode.HALF_EVEN)
+            val ln2Val = ln2(workMc)
+            val ln125 = BigDecimalMath.lnDirect(BigDecimal("1.25"), workMc)
+            val valLn10 = ln125.add(THREE.multiply(ln2Val, workMc), workMc)
+            cachedLn10 = Pair(target, valLn10)
+            valLn10
+        }
+        return computed.round(mc)
+    }
+
+    /** Calcola `e = exp(1/2^m)^(2^m)` via serie di Taylor senza dipendere da `ln2`. */
+    private fun computeE(workMc: MathContext): BigDecimal {
+        val m = when {
+            workMc.precision <= 300 -> 8
+            workMc.precision <= 1_500 -> 14
+            else -> 20
+        }
+        val x = BigDecimal.ONE.divide(BigDecimal.valueOf(1L shl m), workMc)
+        val tol = BigDecimal.ONE.scaleByPowerOfTen(-(workMc.precision - 2))
+        var sum = BigDecimal.ONE
+        var term = BigDecimal.ONE
+        var n = 1L
+        while (true) {
+            term = term.multiply(x, workMc).divide(BigDecimal.valueOf(n), workMc)
+            sum = sum.add(term, workMc)
+            if (term.abs().compareTo(tol) <= 0) break
+            n++
+        }
+        var res = sum
+        repeat(m) { res = res.multiply(res, workMc) }
+        return res
+    }
 
     val TWO: BigDecimal = BigDecimal.valueOf(2L)
     val THREE: BigDecimal = BigDecimal.valueOf(3L)

@@ -15,6 +15,7 @@ import io.github.otrynosys.calcolatrice.number.ExactNumber
 import io.github.otrynosys.calcolatrice.number.ExactRational
 import io.github.otrynosys.calcolatrice.number.NumericValue
 import io.github.otrynosys.calcolatrice.number.toBigDecimal
+import io.github.otrynosys.calcolatrice.number.toBigDecimalWithError
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.math.MathContext
@@ -22,12 +23,16 @@ import java.math.RoundingMode
 
 /**
  * Funzioni scientifiche dell'MVP (B1, v2.5 §7.4 e §7.6) con aritmetica proprietaria
- * su [BigDecimal] a precisione configurabile (34 predefinita, max 100, D2) e zero dipendenze
- * matematiche esterne a runtime.
+ * su [BigDecimal] a precisione configurabile (34 predefinita, max 100, adattiva fino a 5.000)
+ * e propagazione conservativa dell'incertezza assoluta.
  */
 object ScientificFunctions {
 
-    private const val GUARD_DIGITS = 16
+    private val TWO: BigDecimal = BigDecimal.valueOf(2L)
+    private val THREE: BigDecimal = BigDecimal.valueOf(3L)
+    private val TEN: BigDecimal = BigDecimal.TEN
+    private val DEG_TO_RAD_UPPER: BigDecimal = BigDecimal("0.0175")
+    private val RAD_TO_DEG_UPPER: BigDecimal = BigDecimal("57.3")
     private val FOUR_BIG = BigInteger.valueOf(4L)
     private val TEN_BIG = BigInteger.TEN
     private val DEG_360 = ExactInteger.of(360L)
@@ -35,14 +40,32 @@ object ScientificFunctions {
 
     fun pi(context: ExecutionContext = ExecutionContext()): MathResult<ApproxDecimal> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
-        val mc = MathContext(context.budget.decimalPrecision, RoundingMode.HALF_EVEN)
-        return ApproxDecimal.of(MathConstants.pi(mc), context.budget, ApproxReason.IRRATIONAL_RESULT)
+        val mc = workContext(context)
+        val raw = MathConstants.pi(mc)
+        val err = ApproxDecimal.halfUlp(raw, mc.precision)
+        return ApproxDecimal.ofWorking(
+            raw = raw,
+            absError = err,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = mc.precision,
+            budget = context.budget,
+            provenance = Provenance.approximate(ApproxReason.IRRATIONAL_RESULT, mc.precision),
+        )
     }
 
     fun e(context: ExecutionContext = ExecutionContext()): MathResult<ApproxDecimal> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
-        val mc = MathContext(context.budget.decimalPrecision, RoundingMode.HALF_EVEN)
-        return ApproxDecimal.of(MathConstants.e(mc), context.budget, ApproxReason.IRRATIONAL_RESULT)
+        val mc = workContext(context)
+        val raw = MathConstants.e(mc)
+        val err = ApproxDecimal.halfUlp(raw, mc.precision)
+        return ApproxDecimal.ofWorking(
+            raw = raw,
+            absError = err,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = mc.precision,
+            budget = context.budget,
+            provenance = Provenance.approximate(ApproxReason.IRRATIONAL_RESULT, mc.precision),
+        )
     }
 
     fun sqrt(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
@@ -60,15 +83,44 @@ object ScientificFunctions {
             }
         } else if (x is ApproxDecimal) {
             if (x.signum < 0) return MathResult.Failure(MathError.DomainError(DomainErrorKind.NEGATIVE_EVEN_ROOT))
-            if (x.signum == 0) return ApproxDecimal.of(BigDecimal.ZERO, context.budget, x.provenance)
+            if (x.signum == 0) {
+                val errZero = if (x.absError.signum() == 0) {
+                    BigDecimal.ZERO
+                } else {
+                    BigDecimalMath.sqrt(x.absError, ApproxDecimal.ERROR_MC, context) ?: x.absError
+                }
+                return ApproxDecimal.ofWorking(
+                    BigDecimal.ZERO, errZero, context.budget.decimalPrecision, context.workingPrecision, context.budget, x.provenance,
+                )
+            }
         }
 
         val workMc = workContext(context)
-        val bd = x.toBigDecimal(workMc)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
         val root = BigDecimalMath.sqrt(bd, workMc, context)
             ?: return context.checkpoint()?.let { MathResult.Failure(it) }
                 ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
-        return ApproxDecimal.of(root, context.budget, approxProvenanceFor(x, context))
+        val errMc = ApproxDecimal.ERROR_MC
+        val propErr = if (errX.signum() == 0) {
+            BigDecimal.ZERO
+        } else {
+            val xMin = bd.subtract(errX, MathContext(8, RoundingMode.FLOOR))
+            if (xMin.signum() <= 0) {
+                BigDecimalMath.sqrt(errX, errMc, context) ?: errX
+            } else {
+                val denom = TWO.multiply(BigDecimalMath.sqrt(xMin, MathContext(8, RoundingMode.FLOOR), context) ?: root, MathContext(8, RoundingMode.FLOOR))
+                errX.divide(denom, errMc)
+            }
+        }
+        val totalErr = propErr.add(TWO.multiply(ApproxDecimal.halfUlp(root, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = root,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
     }
 
     fun cbrt(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
@@ -86,15 +138,43 @@ object ScientificFunctions {
                 if (rDen != null) return MathResult.Success(ExactNumber.of(signedNum, rDen))
             }
         } else if (x is ApproxDecimal && x.signum == 0) {
-            return ApproxDecimal.of(BigDecimal.ZERO, context.budget, x.provenance)
+            val errZero = if (x.absError.signum() == 0) {
+                BigDecimal.ZERO
+            } else {
+                BigDecimalMath.cbrt(x.absError, ApproxDecimal.ERROR_MC, context) ?: x.absError
+            }
+            return ApproxDecimal.ofWorking(
+                BigDecimal.ZERO, errZero, context.budget.decimalPrecision, context.workingPrecision, context.budget, x.provenance,
+            )
         }
 
         val workMc = workContext(context)
-        val bd = x.toBigDecimal(workMc)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
         val root = BigDecimalMath.cbrt(bd, workMc, context)
             ?: return context.checkpoint()?.let { MathResult.Failure(it) }
                 ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
-        return ApproxDecimal.of(root, context.budget, approxProvenanceFor(x, context))
+        val errMc = ApproxDecimal.ERROR_MC
+        val propErr = if (errX.signum() == 0) {
+            BigDecimal.ZERO
+        } else {
+            val absMin = bd.abs().subtract(errX, MathContext(8, RoundingMode.FLOOR))
+            if (absMin.signum() <= 0) {
+                BigDecimalMath.cbrt(errX, errMc, context) ?: errX
+            } else {
+                val rMin = BigDecimalMath.cbrt(absMin, MathContext(8, RoundingMode.FLOOR), context) ?: root.abs()
+                val denom = THREE.multiply(rMin.multiply(rMin, MathContext(8, RoundingMode.FLOOR)), MathContext(8, RoundingMode.FLOOR))
+                errX.divide(denom, errMc)
+            }
+        }
+        val totalErr = propErr.add(TWO.multiply(ApproxDecimal.halfUlp(root, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = root,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
     }
 
     fun exp(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
@@ -102,9 +182,13 @@ object ScientificFunctions {
         if (x is ExactInteger && x.signum == 0) return MathResult.Success(ExactInteger.ONE)
 
         val workMc = workContext(context)
-        val bd = x.toBigDecimal(workMc)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
+        val errMc = ApproxDecimal.ERROR_MC
         if (bd.signum() == 0) {
-            return ApproxDecimal.of(BigDecimal.ONE, context.budget, approxProvenanceFor(x, context))
+            val propErr = if (errX.compareTo(BigDecimal.ONE) > 0) TEN else THREE.multiply(errX, errMc)
+            return ApproxDecimal.ofWorking(
+                BigDecimal.ONE, propErr, context.budget.decimalPrecision, workMc.precision, context.budget, approxProvenanceFor(x, context),
+            )
         }
 
         // Controllo preventivo di overflow/underflow rispetto a maxAbsExponent.
@@ -120,7 +204,22 @@ object ScientificFunctions {
         val res = BigDecimalMath.exp(bd, workMc, context)
             ?: return context.checkpoint()?.let { MathResult.Failure(it) }
                 ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
-        return ApproxDecimal.of(res, context.budget, approxProvenanceFor(x, context))
+        val propErr = if (errX.signum() == 0) {
+            BigDecimal.ZERO
+        } else if (errX.compareTo(BigDecimal.ONE) > 0) {
+            res.abs().multiply(TEN, errMc)
+        } else {
+            THREE.multiply(res.abs(), errMc).multiply(errX, errMc)
+        }
+        val totalErr = propErr.add(TWO.multiply(ApproxDecimal.halfUlp(res, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = res,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
     }
 
     fun ln(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
@@ -133,11 +232,26 @@ object ScientificFunctions {
         }
 
         val workMc = workContext(context)
-        val bd = x.toBigDecimal(workMc)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
+        val xMin = bd.subtract(errX, MathContext(8, RoundingMode.FLOOR))
+        if (xMin.signum() <= 0) {
+            context.noteRequiredWorkingPrecision(workMc.precision + 64)
+            return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
+        }
         val res = BigDecimalMath.ln(bd, workMc, context)
             ?: return context.checkpoint()?.let { MathResult.Failure(it) }
                 ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
-        return ApproxDecimal.of(res, context.budget, approxProvenanceFor(x, context))
+        val errMc = ApproxDecimal.ERROR_MC
+        val propErr = if (errX.signum() == 0) BigDecimal.ZERO else errX.divide(xMin, errMc)
+        val totalErr = propErr.add(TWO.multiply(ApproxDecimal.halfUlp(res, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = res,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
     }
 
     fun log10(x: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
@@ -150,12 +264,32 @@ object ScientificFunctions {
         }
 
         val workMc = workContext(context)
-        val bd = x.toBigDecimal(workMc)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
+        val xMin = bd.subtract(errX, MathContext(8, RoundingMode.FLOOR))
+        if (xMin.signum() <= 0) {
+            context.noteRequiredWorkingPrecision(workMc.precision + 64)
+            return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
+        }
         val lnVal = BigDecimalMath.ln(bd, workMc, context)
             ?: return context.checkpoint()?.let { MathResult.Failure(it) }
                 ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
-        val res = lnVal.divide(MathConstants.ln10(workMc), workMc)
-        return ApproxDecimal.of(res, context.budget, approxProvenanceFor(x, context))
+        val ln10 = MathConstants.ln10(workMc)
+        val res = lnVal.divide(ln10, workMc)
+        val errMc = ApproxDecimal.ERROR_MC
+        val propErr = if (errX.signum() == 0) {
+            BigDecimal.ZERO
+        } else {
+            errX.divide(xMin.multiply(BigDecimal("2.3"), MathContext(8, RoundingMode.FLOOR)), errMc)
+        }
+        val totalErr = propErr.add(TWO.multiply(ApproxDecimal.halfUlp(res, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = res,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
     }
 
     fun sin(
@@ -208,7 +342,7 @@ object ScientificFunctions {
         }
 
         val workMc = workContext(context)
-        val bd = x.toBigDecimal(workMc)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
         if (bd.abs().compareTo(BigDecimal.ONE) > 0) {
             return MathResult.Failure(MathError.DomainError(DomainErrorKind.TRIG_OUT_OF_DOMAIN))
         }
@@ -230,7 +364,15 @@ object ScientificFunctions {
         }
 
         val out = convertFromRadians(rad, unit, workMc)
-        return ApproxDecimal.of(out, context.budget, approxProvenanceFor(x, context))
+        val totalErr = inverseTrigError(bd, errX, out, unit, workMc, context)
+        return ApproxDecimal.ofWorking(
+            raw = out,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
     }
 
     fun acos(
@@ -250,7 +392,7 @@ object ScientificFunctions {
         }
 
         val workMc = workContext(context)
-        val bd = x.toBigDecimal(workMc)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
         if (bd.abs().compareTo(BigDecimal.ONE) > 0) {
             return MathResult.Failure(MathError.DomainError(DomainErrorKind.TRIG_OUT_OF_DOMAIN))
         }
@@ -274,7 +416,15 @@ object ScientificFunctions {
         }
 
         val out = convertFromRadians(rad, unit, workMc)
-        return ApproxDecimal.of(out, context.budget, approxProvenanceFor(x, context))
+        val totalErr = inverseTrigError(bd, errX, out, unit, workMc, context)
+        return ApproxDecimal.ofWorking(
+            raw = out,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
     }
 
     fun atan(
@@ -292,13 +442,55 @@ object ScientificFunctions {
         }
 
         val workMc = workContext(context)
-        val bd = x.toBigDecimal(workMc)
+        val (bd, errX) = x.toBigDecimalWithError(workMc)
         val rad = BigDecimalMath.atan(bd, workMc, context)
             ?: return context.checkpoint()?.let { MathResult.Failure(it) }
                 ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
 
         val out = convertFromRadians(rad, unit, workMc)
-        return ApproxDecimal.of(out, context.budget, approxProvenanceFor(x, context))
+        val errMc = ApproxDecimal.ERROR_MC
+        val propRad = if (errX.signum() == 0) {
+            BigDecimal.ZERO
+        } else {
+            val xMin = bd.abs().subtract(errX, MathContext(8, RoundingMode.FLOOR)).max(BigDecimal.ZERO)
+            val denom = BigDecimal.ONE.add(xMin.multiply(xMin, MathContext(8, RoundingMode.FLOOR)), MathContext(8, RoundingMode.FLOOR))
+            errX.divide(denom, errMc)
+        }
+        val propOut = if (unit == AngleUnit.DEGREES) propRad.multiply(RAD_TO_DEG_UPPER, errMc) else propRad
+        val totalErr = propOut.add(TWO.multiply(ApproxDecimal.halfUlp(out, workMc.precision), errMc), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = out,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = approxProvenanceFor(x, context),
+        )
+    }
+
+    private fun inverseTrigError(
+        x: BigDecimal,
+        errX: BigDecimal,
+        out: BigDecimal,
+        unit: AngleUnit,
+        workMc: MathContext,
+        context: ExecutionContext,
+    ): BigDecimal {
+        val errMc = ApproxDecimal.ERROR_MC
+        val propRad = if (errX.signum() == 0) {
+            BigDecimal.ZERO
+        } else {
+            val maxAbs = x.abs().add(errX, errMc)
+            val margin = BigDecimal.ONE.subtract(maxAbs.multiply(maxAbs, errMc), MathContext(8, RoundingMode.FLOOR))
+            if (margin.signum() <= 0) {
+                BigDecimalMath.sqrt(TWO.multiply(errX, errMc), errMc, context) ?: errX
+            } else {
+                val denom = BigDecimalMath.sqrt(margin, MathContext(8, RoundingMode.FLOOR), context) ?: BigDecimal.ONE
+                errX.divide(denom, errMc)
+            }
+        }
+        val propOut = if (unit == AngleUnit.DEGREES) propRad.multiply(RAD_TO_DEG_UPPER, errMc) else propRad
+        return propOut.add(TWO.multiply(ApproxDecimal.halfUlp(out, workMc.precision), errMc), errMc)
     }
 
     private val TRIG_MAX_EXACT_INT: BigInteger = BigInteger.TEN.pow(200)
@@ -330,11 +522,12 @@ object ScientificFunctions {
                         argumentValue = formatCompactTrigArg(x),
                     )
                 }
-                // Un ApproxDecimal con esponente >= precision - 2 non conserva cifre di fase
+                // Un ApproxDecimal con esponente >= effectiveDigits - 2 non conserva cifre di fase
                 // affidabili modulo pi/2: restituire PRECISION_LIMIT invece di rumore numerico.
                 if (x is ApproxDecimal && x.signum != 0) {
-                    val exp = x.value.precision() - x.value.scale() - 1
-                    if (exp >= x.precision - 2) {
+                    val exp = ApproxDecimal.scientificExponent(x.value)
+                    val eff = x.effectiveDigits
+                    if (exp >= eff - 2) {
                         return MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT)
                     }
                 }
@@ -343,8 +536,9 @@ object ScientificFunctions {
 
             AngleUnit.DEGREES -> {
                 if (x is ApproxDecimal && x.signum != 0) {
-                    val exp = x.value.precision() - x.value.scale() - 1
-                    if (exp >= x.precision - 2) {
+                    val exp = ApproxDecimal.scientificExponent(x.value)
+                    val eff = x.effectiveDigits
+                    if (exp >= eff - 2) {
                         return MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT)
                     }
                 }
@@ -384,18 +578,20 @@ object ScientificFunctions {
                 exactTrigDegrees(fn, x, context)?.let { return it }
             }
             checkTrigRange(fn, x, unit, context)?.let { return MathResult.Failure(it) }
-            val reducedDeg = if (x is ExactNumber) {
+            val (reducedDeg, errDeg) = if (x is ExactNumber) {
                 when (val m = ExactArithmetic.mod(x, DEG_360, context)) {
                     is MathResult.Failure -> return m
-                    is MathResult.Success -> m.value.toBigDecimal(workMc)
+                    is MathResult.Success -> m.value.toBigDecimalWithError(workMc)
                 }
             } else {
-                val bd = x.toBigDecimal(workMc)
-                bd.remainder(BigDecimal.valueOf(360L), workMc)
+                val (bd, errX) = x.toBigDecimalWithError(workMc)
+                Pair(bd.remainder(BigDecimal.valueOf(360L), workMc), errX)
             }
             val rad = reducedDeg.multiply(MathConstants.pi(workMc), workMc)
                 .divide(MathConstants.ONE_EIGHTY, workMc)
-            return trigRadians(fn, rad, approxProvenanceFor(x, context), context)
+            val errRad = errDeg.multiply(DEG_TO_RAD_UPPER, ApproxDecimal.ERROR_MC)
+                .add(ApproxDecimal.halfUlp(rad, workMc.precision), ApproxDecimal.ERROR_MC)
+            return trigRadians(fn, rad, errRad, approxProvenanceFor(x, context), context)
         }
 
         // RADIANS
@@ -408,33 +604,45 @@ object ScientificFunctions {
         }
 
         checkTrigRange(fn, x, unit, context)?.let { return MathResult.Failure(it) }
-        val bd = x.toBigDecimal(MathContext(MathConstants.PI_DIGITS, RoundingMode.HALF_EVEN))
-        return trigRadians(fn, bd, approxProvenanceFor(x, context), context)
+        val initialPiDigits = maxOf(MathConstants.PI_DIGITS, workMc.precision + 256)
+            .coerceAtMost(MathConstants.PI_MAX_SIGNIFICANT_DIGITS)
+        val (bd, errRad) = x.toBigDecimalWithError(MathContext(initialPiDigits, RoundingMode.HALF_EVEN))
+        return trigRadians(fn, bd, errRad, approxProvenanceFor(x, context), context)
     }
 
     private fun trigRadians(
         fn: String,
         xRad: BigDecimal,
+        inputErrRad: BigDecimal,
         provenance: Provenance,
         context: ExecutionContext,
     ): MathResult<NumericValue> {
         val workMc = workContext(context)
-        var piDigitsUsed = MathConstants.PI_DIGITS
+        val maxTrigPiDigits = minOf(
+            context.budget.maxAdaptiveWorkingPrecision + 256,
+            MathConstants.PI_MAX_SIGNIFICANT_DIGITS,
+        )
+        var piDigitsUsed = if (workMc.precision + 256 <= MathConstants.PI_DIGITS) {
+            MathConstants.PI_DIGITS
+        } else {
+            minOf(maxTrigPiDigits, workMc.precision + 256)
+        }
         var mcPi = MathContext(piDigitsUsed, RoundingMode.HALF_EVEN)
-        var halfPi = MathConstants.PI_360.divide(MathConstants.TWO, mcPi)
+        var halfPi = MathConstants.halfPi(mcPi)
 
         var qBd = xRad.divide(halfPi, mcPi).setScale(0, RoundingMode.HALF_EVEN)
         var q = qBd.toBigInteger()
         var r = xRad.subtract(BigDecimal(q).multiply(halfPi, mcPi), mcPi)
 
         var intDigits = if (q.signum() == 0) 0 else q.abs().toString().length
-        var cancelDigits = if (r.signum() == 0) 0 else maxOf(0, -(r.precision() - r.scale() - 1))
+        var cancelDigits = if (r.signum() == 0) 0 else maxOf(0, -ApproxDecimal.scientificExponent(r))
         var remainingDigits = piDigitsUsed - intDigits - cancelDigits
 
         // Precisione adattiva: in caso di cancellazione severa entro 1e200, attinge alla risorsa
-        // offline pi_100000.txt (fino a 2000 cifre) senza modificare il limite 1e200 né rimuovere PRECISION_LIMIT.
+        // offline pi_100000.txt (fino al tetto adattivo di 5.000 cifre di lavoro + margine quoziente)
+        // senza modificare il limite 1e200 né rimuovere PRECISION_LIMIT.
         if (remainingDigits < workMc.precision + 8) {
-            val adaptiveDigits = minOf(2_000, intDigits + cancelDigits + workMc.precision + 32)
+            val adaptiveDigits = minOf(maxTrigPiDigits, intDigits + cancelDigits + workMc.precision + 32)
             if (adaptiveDigits > piDigitsUsed && adaptiveDigits <= MathConstants.PI_MAX_SIGNIFICANT_DIGITS) {
                 piDigitsUsed = adaptiveDigits
                 mcPi = MathContext(piDigitsUsed, RoundingMode.HALF_EVEN)
@@ -443,7 +651,7 @@ object ScientificFunctions {
                 q = qBd.toBigInteger()
                 r = xRad.subtract(BigDecimal(q).multiply(halfPi, mcPi), mcPi)
                 intDigits = if (q.signum() == 0) 0 else q.abs().toString().length
-                cancelDigits = if (r.signum() == 0) 0 else maxOf(0, -(r.precision() - r.scale() - 1))
+                cancelDigits = if (r.signum() == 0) 0 else maxOf(0, -ApproxDecimal.scientificExponent(r))
                 remainingDigits = piDigitsUsed - intDigits - cancelDigits
             }
         }
@@ -480,18 +688,46 @@ object ScientificFunctions {
             else -> sinR
         }
 
-        val out = when (fn) {
-            "sin" -> sinVal
-            "cos" -> cosVal
+        val errMc = ApproxDecimal.ERROR_MC
+        val reductionErr = BigDecimal.ONE.scaleByPowerOfTen(intDigits - piDigitsUsed)
+        val baseTrigErr = inputErrRad
+            .add(reductionErr, errMc)
+            .add(TWO.scaleByPowerOfTen(-workMc.precision), errMc)
+
+        val out: BigDecimal
+        val totalErr: BigDecimal
+        when (fn) {
+            "sin" -> {
+                out = sinVal
+                totalErr = baseTrigErr.add(ApproxDecimal.halfUlp(out, workMc.precision), errMc)
+            }
+            "cos" -> {
+                out = cosVal
+                totalErr = baseTrigErr.add(ApproxDecimal.halfUlp(out, workMc.precision), errMc)
+            }
             "tan" -> {
                 if (cosVal.compareTo(BigDecimal.ZERO) == 0) {
                     return MathResult.Failure(MathError.DomainError(DomainErrorKind.TRIG_OUT_OF_DOMAIN))
                 }
-                sinVal.divide(cosVal, workMc)
+                val cosMin = cosVal.abs().subtract(baseTrigErr, MathContext(8, RoundingMode.FLOOR))
+                if (cosMin.signum() <= 0) {
+                    context.noteRequiredWorkingPrecision(workMc.precision + 64)
+                    return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
+                }
+                out = sinVal.divide(cosVal, workMc)
+                val numErr = baseTrigErr.add(out.abs().multiply(baseTrigErr, errMc), errMc)
+                totalErr = numErr.divide(cosMin, errMc).add(ApproxDecimal.halfUlp(out, workMc.precision), errMc)
             }
             else -> error("Funzione non prevista: $fn")
         }
-        return ApproxDecimal.of(out, context.budget, provenance)
+        return ApproxDecimal.ofWorking(
+            raw = out,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = workMc.precision,
+            budget = context.budget,
+            provenance = provenance,
+        )
     }
 
     /** Tabella esatta in gradi (v2.5 §7.4, teorema di Niven). Restituisce `null` se irrazionale. */
@@ -586,16 +822,16 @@ object ScientificFunctions {
         }
 
     private fun workContext(context: ExecutionContext): MathContext =
-        MathContext(context.budget.decimalPrecision + GUARD_DIGITS, RoundingMode.HALF_EVEN)
+        MathContext(context.workingPrecision, RoundingMode.HALF_EVEN)
 
     private fun approxProvenanceFor(x: NumericValue, context: ExecutionContext): Provenance =
         if (x.isExact) {
-            Provenance.approximate(ApproxReason.IRRATIONAL_RESULT, context.budget.decimalPrecision)
+            Provenance.approximate(ApproxReason.IRRATIONAL_RESULT, context.workingPrecision)
         } else {
             Provenance.combine(
                 x.provenance,
-                Provenance.approximate(ApproxReason.APPROXIMATE_INPUT, context.budget.decimalPrecision),
-                context.budget.decimalPrecision,
+                Provenance.approximate(ApproxReason.APPROXIMATE_INPUT, context.workingPrecision),
+                context.workingPrecision,
             )
         }
 }

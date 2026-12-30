@@ -44,53 +44,97 @@ internal object BigDecimalMath {
         return null
     }
 
-    /** Radice quadrata via Newton-Raphson: `y_{k+1} = (y_k + x / y_k) / 2`. */
+    /**
+     * Radice quadrata via Newton-Raphson a raddoppio di precisione:
+     * `y_{k+1} = (y_k + x / y_k) / 2`, convergenza quadratica rapida anche a 5.000 cifre.
+     */
     fun sqrt(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
         require(x.signum() >= 0)
         if (x.signum() == 0) return BigDecimal.ZERO
 
-        val workMc = MathContext(mc.precision + 6, RoundingMode.HALF_EVEN)
+        val targetPrec = mc.precision + 8
         val exp = x.precision() - x.scale() - 1
-        // Stima iniziale con ordine di grandezza esatto: 10^(exp/2).
         var y = BigDecimal.ONE.scaleByPowerOfTen(exp / 2)
         if (y.signum() == 0) y = BigDecimal.ONE
 
-        val tol = tolerance(mc.precision + 2)
         val maxIter = context.budget.maxIterations
-        for (i in 0 until maxIter) {
+        var curPrec = 16.coerceAtMost(targetPrec)
+        var stepMc = MathContext(curPrec, RoundingMode.HALF_EVEN)
+
+        // Fase 1: raddoppio progressivo della precisione fino a targetPrec
+        var iter = 0
+        while (curPrec < targetPrec && iter < maxIter) {
             if (context.checkpoint() != null) return null
-            val next = y.add(x.divide(y, workMc), workMc).divide(MathConstants.TWO, workMc)
-            val diff = next.subtract(y, workMc).abs()
+            // 2 passi per raddoppiare con margine di sicurezza
+            val next = y.add(x.divide(y, stepMc), stepMc).divide(MathConstants.TWO, stepMc)
             y = next
-            if (diff.compareTo(y.abs().multiply(tol, workMc)) <= 0) {
+            iter++
+            val diff = y.multiply(y, stepMc).subtract(x.round(stepMc), stepMc).abs()
+            if (diff.compareTo(x.abs().multiply(tolerance((curPrec - 4).coerceAtLeast(2)), stepMc)) <= 0) {
+                curPrec = minOf(targetPrec, curPrec * 2)
+                stepMc = MathContext(curPrec, RoundingMode.HALF_EVEN)
+            }
+        }
+
+        // Fase 2: rifinitura finale a piena precisione targetPrec
+        val fullMc = MathContext(targetPrec, RoundingMode.HALF_EVEN)
+        val tol = tolerance(mc.precision + 2)
+        while (iter < maxIter) {
+            if (context.checkpoint() != null) return null
+            val next = y.add(x.divide(y, fullMc), fullMc).divide(MathConstants.TWO, fullMc)
+            val diff = next.subtract(y, fullMc).abs()
+            y = next
+            iter++
+            if (diff.compareTo(y.abs().multiply(tol, fullMc)) <= 0) {
                 return y.round(mc)
             }
         }
         return null
     }
 
-    /** Radice cubica via Newton-Raphson: `y_{k+1} = (2*y_k + x / y_k^2) / 3`. */
+    /** Radice cubica via Newton-Raphson a raddoppio di precisione: `y_{k+1} = (2*y_k + x / y_k^2) / 3`. */
     fun cbrt(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
         if (x.signum() == 0) return BigDecimal.ZERO
         val negative = x.signum() < 0
         val absX = x.abs()
 
-        val workMc = MathContext(mc.precision + 6, RoundingMode.HALF_EVEN)
+        val targetPrec = mc.precision + 8
         val exp = absX.precision() - absX.scale() - 1
         var y = BigDecimal.ONE.scaleByPowerOfTen(exp / 3)
         if (y.signum() == 0) y = BigDecimal.ONE
 
-        val tol = tolerance(mc.precision + 2)
         val maxIter = context.budget.maxIterations
-        for (i in 0 until maxIter) {
+        var curPrec = 16.coerceAtMost(targetPrec)
+        var stepMc = MathContext(curPrec, RoundingMode.HALF_EVEN)
+        var iter = 0
+
+        while (curPrec < targetPrec && iter < maxIter) {
             if (context.checkpoint() != null) return null
-            val y2 = y.multiply(y, workMc)
-            val next = MathConstants.TWO.multiply(y, workMc)
-                .add(absX.divide(y2, workMc), workMc)
-                .divide(MathConstants.THREE, workMc)
-            val diff = next.subtract(y, workMc).abs()
+            val y2 = y.multiply(y, stepMc)
+            val next = MathConstants.TWO.multiply(y, stepMc)
+                .add(absX.divide(y2, stepMc), stepMc)
+                .divide(MathConstants.THREE, stepMc)
+            val diff = next.subtract(y, stepMc).abs()
             y = next
-            if (diff.compareTo(y.abs().multiply(tol, workMc)) <= 0) {
+            iter++
+            if (diff.compareTo(y.abs().multiply(tolerance((curPrec - 4).coerceAtLeast(2)), stepMc)) <= 0) {
+                curPrec = minOf(targetPrec, curPrec * 2)
+                stepMc = MathContext(curPrec, RoundingMode.HALF_EVEN)
+            }
+        }
+
+        val fullMc = MathContext(targetPrec, RoundingMode.HALF_EVEN)
+        val tol = tolerance(mc.precision + 2)
+        while (iter < maxIter) {
+            if (context.checkpoint() != null) return null
+            val y2 = y.multiply(y, fullMc)
+            val next = MathConstants.TWO.multiply(y, fullMc)
+                .add(absX.divide(y2, fullMc), fullMc)
+                .divide(MathConstants.THREE, fullMc)
+            val diff = next.subtract(y, fullMc).abs()
+            y = next
+            iter++
+            if (diff.compareTo(y.abs().multiply(tol, fullMc)) <= 0) {
                 val res = y.round(mc)
                 return if (negative) res.negate() else res
             }
@@ -119,20 +163,24 @@ internal object BigDecimalMath {
     }
 
     /**
-     * Esponenziale `exp(x)` tramite riduzione per `ln(2)`, halving `2^m`, serie di Taylor
+     * Esponenziale `exp(x)` tramite riduzione per `ln(2)`, halving adattivo `2^m`, serie di Taylor
      * e squaring finale.
      */
     fun exp(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
         if (x.signum() == 0) return BigDecimal.ONE
 
-        val workMc = MathContext(mc.precision + 10, RoundingMode.HALF_EVEN)
+        val m = when {
+            mc.precision <= 150 -> 6
+            mc.precision <= 600 -> 10
+            mc.precision <= 2_000 -> 15
+            else -> 20
+        }
+        val workMc = MathContext(mc.precision + m + 12, RoundingMode.HALF_EVEN)
         val ln2 = MathConstants.ln2(workMc)
         val kBd = x.divide(ln2, workMc).setScale(0, RoundingMode.HALF_EVEN)
         val k = kBd.toInt()
         val r = x.subtract(kBd.multiply(ln2, workMc), workMc)
 
-        // Halving: r' = r / 64 (|r'| < 0.006 -> convergenza rapidissima della serie di Taylor).
-        val m = 6
         val divisor = BigDecimal.valueOf(1L shl m)
         val rSmall = r.divide(divisor, workMc)
 
@@ -170,18 +218,22 @@ internal object BigDecimalMath {
 
     /**
      * Logaritmo naturale `ln(x)` per `x > 0` tramite riduzione decimale `x = m * 10^e`,
-     * radici quadrate ripetute per portare `m` vicino a 1, e serie `atanh`.
+     * radici quadrate adattive per portare `m` vicino a 1, e serie `atanh`.
      */
     fun ln(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
         require(x.signum() > 0)
         if (x.compareTo(BigDecimal.ONE) == 0) return BigDecimal.ZERO
 
-        val workMc = MathContext(mc.precision + 12, RoundingMode.HALF_EVEN)
+        val rootSteps = when {
+            mc.precision <= 150 -> 5
+            mc.precision <= 600 -> 8
+            mc.precision <= 2_000 -> 11
+            else -> 14
+        }
+        val workMc = MathContext(mc.precision + rootSteps + 12, RoundingMode.HALF_EVEN)
         val exp10 = x.precision() - x.scale() - 1
         var m = x.scaleByPowerOfTen(-exp10) // m in [1, 10)
 
-        // 5 radici quadrate portano m in [1, 10^(1/32) ≈ 1.075], quindi t = (m-1)/(m+1) < 0.036.
-        val rootSteps = 5
         repeat(rootSteps) {
             m = sqrt(m, workMc, context) ?: return null
         }
@@ -215,18 +267,64 @@ internal object BigDecimalMath {
     }
 
     /**
-     * Calcola `(sin(r), cos(r))` per `|r| <= pi/4` tramite serie di Taylor alternata.
+     * Calcolo diretto di `ln(x)` per `x in [1, 10)` senza dipendere da `MathConstants.ln10`,
+     * usato per inizializzare le costanti `ln2` e `ln10` oltre 130 cifre.
+     */
+    fun lnDirect(x: BigDecimal, mc: MathContext): BigDecimal {
+        val ctx = ExecutionContext(
+            budget = io.github.otrynosys.calcolatrice.kernel.ComputationBudget(
+                maxIterations = 2_000,
+                timeoutMillis = 60_000,
+            ),
+        )
+        val rootSteps = when {
+            mc.precision <= 150 -> 5
+            mc.precision <= 600 -> 8
+            mc.precision <= 2_000 -> 11
+            else -> 14
+        }
+        val workMc = MathContext(mc.precision + rootSteps + 12, RoundingMode.HALF_EVEN)
+        var m = x
+        repeat(rootSteps) {
+            m = sqrt(m, workMc, ctx) ?: error("lnDirect sqrt non convergente")
+        }
+        val t = m.subtract(BigDecimal.ONE, workMc).divide(m.add(BigDecimal.ONE, workMc), workMc)
+        val t2 = t.multiply(t, workMc)
+        var term = t
+        var sum = t
+        val tol = tolerance(workMc.precision - 2)
+        var k = 1L
+        while (true) {
+            term = term.multiply(t2, workMc)
+            val add = term.divide(BigDecimal.valueOf(2L * k + 1L), workMc)
+            sum = sum.add(add, workMc)
+            if (add.abs().compareTo(tol) <= 0) break
+            k++
+        }
+        return sum.multiply(BigDecimal.valueOf(2L shl rootSteps), workMc).round(mc)
+    }
+
+    /**
+     * Calcola `(sin(r), cos(r))` per `|r| <= pi/4` tramite halving adattivo dell'angolo,
+     * serie di Taylor alternata e formule di duplicazione.
      */
     fun sinCosReduced(r: BigDecimal, mc: MathContext, context: ExecutionContext): Pair<BigDecimal, BigDecimal>? {
-        val workMc = MathContext(mc.precision + 8, RoundingMode.HALF_EVEN)
-        val r2 = r.multiply(r, workMc)
+        val halving = when {
+            mc.precision <= 200 -> 0
+            mc.precision <= 1_000 -> 6
+            mc.precision <= 2_500 -> 10
+            else -> 14
+        }
+        val workMc = MathContext(mc.precision + halving + 10, RoundingMode.HALF_EVEN)
+        val rSmall = if (halving == 0) r else r.divide(BigDecimal.valueOf(1L shl halving), workMc)
+        val r2 = rSmall.multiply(rSmall, workMc)
         val tol = tolerance(workMc.precision - 2)
         val maxIter = context.budget.maxIterations
 
-        // sin(r) = r - r^3/3! + r^5/5! - ...
-        var sinSum = r
-        var sinTerm = r
-        // cos(r) = 1 - r^2/2! + r^4/4! - ...
+        // sin(r') = r' - r'^3/3! + r'^5/5! - ...
+        var sinSum = rSmall
+        var sinTerm = rSmall
+        // cos(r') = 1 - r'^2/2! + r'^4/4! - ...
         var cosSum = BigDecimal.ONE
         var cosTerm = BigDecimal.ONE
 
@@ -247,26 +345,40 @@ internal object BigDecimalMath {
             }
         }
         if (!converged) return null
+
+        // Duplicazione halving volte: sin(2t) = 2 sin(t) cos(t), cos(2t) = cos^2(t) - sin^2(t)
+        repeat(halving) {
+            if (context.checkpoint() != null) return null
+            val nextSin = MathConstants.TWO.multiply(sinSum, workMc).multiply(cosSum, workMc)
+            val nextCos = cosSum.multiply(cosSum, workMc).subtract(sinSum.multiply(sinSum, workMc), workMc)
+            sinSum = nextSin
+            cosSum = nextCos
+        }
+
         return Pair(sinSum.round(mc), cosSum.round(mc))
     }
 
     /**
      * Arcotangente `atan(x)` in radianti tramite simmetria, inversione per `|x| > 1`,
-     * riduzione `atan(t) = 2 * atan(t / (1 + sqrt(1 + t^2)))` e serie di Taylor.
+     * riduzione adattiva `atan(t) = 2 * atan(t / (1 + sqrt(1 + t^2)))` e serie di Taylor.
      */
     fun atan(x: BigDecimal, mc: MathContext, context: ExecutionContext): BigDecimal? {
         if (x.signum() == 0) return BigDecimal.ZERO
         val negative = x.signum() < 0
         var t = x.abs()
 
-        val workMc = MathContext(mc.precision + 12, RoundingMode.HALF_EVEN)
+        val steps = when {
+            mc.precision <= 150 -> 4
+            mc.precision <= 600 -> 8
+            mc.precision <= 2_000 -> 10
+            else -> 13
+        }
+        val workMc = MathContext(mc.precision + steps + 12, RoundingMode.HALF_EVEN)
         val inverted = t.compareTo(BigDecimal.ONE) > 0
         if (inverted) {
             t = BigDecimal.ONE.divide(t, workMc)
         }
 
-        // 4 riduzioni portano t in [0, tan(pi/64) ≈ 0.0491].
-        val steps = 4
         repeat(steps) {
             val onePlusT2 = BigDecimal.ONE.add(t.multiply(t, workMc), workMc)
             val root = sqrt(onePlusT2, workMc, context) ?: return null

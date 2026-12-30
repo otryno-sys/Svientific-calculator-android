@@ -23,68 +23,167 @@ import java.math.RoundingMode
  */
 object NumericArithmetic {
 
-    private const val GUARD_DIGITS = 16
+    private const val ADAPTIVE_SAFETY_GUARD = 24
+    private val TWO: BigDecimal = BigDecimal.valueOf(2L)
+    private val THREE: BigDecimal = BigDecimal.valueOf(3L)
+    private val TEN: BigDecimal = BigDecimal.TEN
 
     fun add(a: NumericValue, b: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
         if (a is ExactNumber && b is ExactNumber) return ExactArithmetic.add(a, b, context)
         val mc = workContext(context)
-        val sum = a.toBigDecimal(mc).add(b.toBigDecimal(mc), mc)
-        return ApproxDecimal.of(sum, context.budget, combinedProvenance(a, b, context))
+        val (aDec, errA) = a.toBigDecimalWithError(mc)
+        val (bDec, errB) = b.toBigDecimalWithError(mc)
+        val sum = aDec.add(bDec, mc)
+        val roundErr = ApproxDecimal.halfUlp(sum, mc.precision)
+        val totalErr = errA.add(errB, ApproxDecimal.ERROR_MC).add(roundErr, ApproxDecimal.ERROR_MC)
+        noteAddSubPrecisionDemand(aDec, bDec, sum, totalErr, context)
+        return ApproxDecimal.ofWorking(
+            raw = sum,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = mc.precision,
+            budget = context.budget,
+            provenance = combinedProvenance(a, b, context),
+        )
     }
 
     fun subtract(a: NumericValue, b: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
         if (a is ExactNumber && b is ExactNumber) return ExactArithmetic.subtract(a, b, context)
         val mc = workContext(context)
-        val diff = a.toBigDecimal(mc).subtract(b.toBigDecimal(mc), mc)
-        return ApproxDecimal.of(diff, context.budget, combinedProvenance(a, b, context))
+        val (aDec, errA) = a.toBigDecimalWithError(mc)
+        val (bDec, errB) = b.toBigDecimalWithError(mc)
+        val diff = aDec.subtract(bDec, mc)
+        val roundErr = ApproxDecimal.halfUlp(diff, mc.precision)
+        val totalErr = errA.add(errB, ApproxDecimal.ERROR_MC).add(roundErr, ApproxDecimal.ERROR_MC)
+        noteAddSubPrecisionDemand(aDec, bDec, diff, totalErr, context)
+        return ApproxDecimal.ofWorking(
+            raw = diff,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = mc.precision,
+            budget = context.budget,
+            provenance = combinedProvenance(a, b, context),
+        )
     }
 
     fun multiply(a: NumericValue, b: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
         if (a is ExactNumber && b is ExactNumber) return ExactArithmetic.multiply(a, b, context)
         val mc = workContext(context)
-        val prod = a.toBigDecimal(mc).multiply(b.toBigDecimal(mc), mc)
-        return ApproxDecimal.of(prod, context.budget, combinedProvenance(a, b, context))
+        val (aDec, errA) = a.toBigDecimalWithError(mc)
+        val (bDec, errB) = b.toBigDecimalWithError(mc)
+        val prod = aDec.multiply(bDec, mc)
+        val errMc = ApproxDecimal.ERROR_MC
+        val term1 = aDec.abs().multiply(errB, errMc)
+        val term2 = bDec.abs().multiply(errA, errMc)
+        val term3 = errA.multiply(errB, errMc)
+        val roundErr = ApproxDecimal.halfUlp(prod, mc.precision)
+        val totalErr = term1.add(term2, errMc).add(term3, errMc).add(roundErr, errMc)
+        return ApproxDecimal.ofWorking(
+            raw = prod,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = mc.precision,
+            budget = context.budget,
+            provenance = combinedProvenance(a, b, context),
+        )
     }
 
     fun divide(a: NumericValue, b: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
         if (a is ExactNumber && b is ExactNumber) return ExactArithmetic.divide(a, b, context)
         val mc = workContext(context)
-        val bDec = b.toBigDecimal(mc)
-        if (bDec.signum() == 0) return MathResult.Failure(MathError.DivisionByZero())
-        val quot = a.toBigDecimal(mc).divide(bDec, mc)
-        return ApproxDecimal.of(quot, context.budget, combinedProvenance(a, b, context))
+        val (aDec, errA) = a.toBigDecimalWithError(mc)
+        val (bDec, errB) = b.toBigDecimalWithError(mc)
+        if (bDec.signum() == 0) {
+            if (errB.signum() > 0) {
+                context.noteRequiredWorkingPrecision(mc.precision + 64)
+                return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
+            }
+            return MathResult.Failure(MathError.DivisionByZero())
+        }
+        val bAbs = bDec.abs()
+        val bMin = bAbs.subtract(errB, MathContext(8, RoundingMode.FLOOR))
+        if (bMin.signum() <= 0) {
+            context.noteRequiredWorkingPrecision(mc.precision + 64)
+            return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
+        }
+        val quot = aDec.divide(bDec, mc)
+        val errMc = ApproxDecimal.ERROR_MC
+        val numErr = errA.add(quot.abs().multiply(errB, errMc), errMc)
+        val propErr = numErr.divide(bMin, errMc)
+        val roundErr = ApproxDecimal.halfUlp(quot, mc.precision)
+        val totalErr = propErr.add(roundErr, errMc)
+        return ApproxDecimal.ofWorking(
+            raw = quot,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = mc.precision,
+            budget = context.budget,
+            provenance = combinedProvenance(a, b, context),
+        )
     }
 
     fun negate(a: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
         if (a is ExactNumber) return ExactArithmetic.negate(a, context)
         val approx = a as ApproxDecimal
-        return ApproxDecimal.of(approx.value.negate(), context.budget, approx.provenance)
+        return ApproxDecimal.ofWorking(
+            raw = approx.value.negate(),
+            absError = approx.absError,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = approx.workingPrecision,
+            budget = context.budget,
+            provenance = approx.provenance,
+        )
     }
 
     fun abs(a: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
         if (a is ExactNumber) return ExactArithmetic.abs(a, context)
         val approx = a as ApproxDecimal
-        return ApproxDecimal.of(approx.value.abs(), context.budget, approx.provenance)
+        return ApproxDecimal.ofWorking(
+            raw = approx.value.abs(),
+            absError = approx.absError,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = approx.workingPrecision,
+            budget = context.budget,
+            provenance = approx.provenance,
+        )
     }
 
     fun mod(a: NumericValue, b: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
         context.checkpoint()?.let { return MathResult.Failure(it) }
         if (a is ExactNumber && b is ExactNumber) return ExactArithmetic.mod(a, b, context)
         val mc = workContext(context)
-        val bAbs = b.toBigDecimal(mc).abs()
-        if (bAbs.signum() == 0) return MathResult.Failure(MathError.DivisionByZero())
-        val aDec = a.toBigDecimal(mc)
+        val (aDec, errA) = a.toBigDecimalWithError(mc)
+        val (bDec, errB) = b.toBigDecimalWithError(mc)
+        val bAbs = bDec.abs()
+        if (bAbs.signum() == 0) {
+            if (errB.signum() > 0) {
+                context.noteRequiredWorkingPrecision(mc.precision + 64)
+                return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
+            }
+            return MathResult.Failure(MathError.DivisionByZero())
+        }
         val q = aDec.divide(bAbs, mc).setScale(0, RoundingMode.FLOOR)
         var r = aDec.subtract(bAbs.multiply(q, mc), mc)
         if (r.signum() < 0) r = r.add(bAbs, mc)
         if (r.compareTo(bAbs) >= 0) r = r.subtract(bAbs, mc)
-        return ApproxDecimal.of(r, context.budget, combinedProvenance(a, b, context))
+        val errMc = ApproxDecimal.ERROR_MC
+        val totalErr = errA
+            .add(q.abs().multiply(errB, errMc), errMc)
+            .add(ApproxDecimal.halfUlp(r, mc.precision), errMc)
+        return ApproxDecimal.ofWorking(
+            raw = r,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = mc.precision,
+            budget = context.budget,
+            provenance = combinedProvenance(a, b, context),
+        )
     }
 
     fun factorial(n: NumericValue, context: ExecutionContext = ExecutionContext()): MathResult<NumericValue> {
@@ -122,24 +221,64 @@ object NumericArithmetic {
 
         if (base is ApproxDecimal && exponent is ExactInteger) {
             if (exponent.signum == 0) {
-                return ApproxDecimal.of(BigDecimal.ONE, context.budget, prov)
+                return ApproxDecimal.ofWorking(
+                    raw = BigDecimal.ONE,
+                    absError = BigDecimal.ZERO,
+                    targetPrecision = context.budget.decimalPrecision,
+                    workingPrecision = mc.precision,
+                    budget = context.budget,
+                    provenance = prov,
+                )
             }
             if (base.signum == 0) {
                 return if (exponent.signum < 0) {
-                    MathResult.Failure(MathError.DivisionByZero())
+                    if (base.absError.signum() > 0) {
+                        context.noteRequiredWorkingPrecision(mc.precision + 64)
+                        MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
+                    } else {
+                        MathResult.Failure(MathError.DivisionByZero())
+                    }
                 } else {
-                    ApproxDecimal.of(BigDecimal.ZERO, context.budget, prov)
+                    ApproxDecimal.ofWorking(
+                        raw = BigDecimal.ZERO,
+                        absError = base.absError,
+                        targetPrecision = context.budget.decimalPrecision,
+                        workingPrecision = mc.precision,
+                        budget = context.budget,
+                        provenance = prov,
+                    )
                 }
             }
             val absExp = exponent.value.abs()
             if (absExp.bitLength() > 30) {
                 return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.OVERFLOW))
             }
-            val powPos = BigDecimalMath.powInt(base.value, absExp.toInt(), mc, context)
+            val nInt = absExp.toInt()
+            val (bDec, errB) = base.toBigDecimalWithError(mc)
+            val powPos = BigDecimalMath.powInt(bDec, nInt, mc, context)
                 ?: return context.checkpoint()?.let { MathResult.Failure(it) }
                     ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.OVERFLOW))
             val res = if (exponent.signum < 0) BigDecimal.ONE.divide(powPos, mc) else powPos
-            return ApproxDecimal.of(res, context.budget, prov)
+            val errMc = ApproxDecimal.ERROR_MC
+            val bAbs = bDec.abs()
+            val relInput = errB.divide(bAbs, errMc)
+            val nBd = BigDecimal.valueOf(nInt.toLong())
+            val relProp = nBd.multiply(relInput, errMc)
+            val propErr = if (relProp.compareTo(BigDecimal("0.5")) >= 0) {
+                res.abs().multiply(TEN, errMc)
+            } else {
+                TWO.multiply(relProp, errMc).multiply(res.abs(), errMc)
+            }
+            val roundErr = TWO.multiply(ApproxDecimal.halfUlp(res, mc.precision), errMc)
+            val totalErr = propErr.add(roundErr, errMc)
+            return ApproxDecimal.ofWorking(
+                raw = res,
+                absError = totalErr,
+                targetPrecision = context.budget.decimalPrecision,
+                workingPrecision = mc.precision,
+                budget = context.budget,
+                provenance = prov,
+            )
         }
 
         // Esponente Approssimato (o ApproxDecimal ^ ExactRational):
@@ -150,23 +289,29 @@ object NumericArithmetic {
                     return MathResult.Failure(MathError.DomainError(DomainErrorKind.NEGATIVE_EVEN_ROOT))
                 }
                 val signNeg = exponent.numerator.testBit(0)
-                return powPositiveReal(base.value.abs(), exponent.toBigDecimal(mc), signNeg, prov, context)
+                val (bDec, errB) = base.toBigDecimalWithError(mc)
+                val (eDec, errE) = exponent.toBigDecimalWithError(mc)
+                return powPositiveReal(bDec.abs(), errB, eDec, errE, signNeg, prov, context)
             }
         }
 
-        val bDec = base.toBigDecimal(mc)
-        val eDec = exponent.toBigDecimal(mc)
+        val (bDec, errB) = base.toBigDecimalWithError(mc)
+        val (eDec, errE) = exponent.toBigDecimalWithError(mc)
         if (bDec.signum() < 0) {
             return MathResult.Failure(MathError.DomainError(DomainErrorKind.NEGATIVE_BASE_NON_INTEGER_EXPONENT))
         }
         if (bDec.signum() == 0) {
             return when {
                 eDec.signum() < 0 -> MathResult.Failure(MathError.DivisionByZero())
-                eDec.signum() == 0 -> ApproxDecimal.of(BigDecimal.ONE, context.budget, prov)
-                else -> ApproxDecimal.of(BigDecimal.ZERO, context.budget, prov)
+                eDec.signum() == 0 -> ApproxDecimal.ofWorking(
+                    BigDecimal.ONE, BigDecimal.ZERO, context.budget.decimalPrecision, mc.precision, context.budget, prov,
+                )
+                else -> ApproxDecimal.ofWorking(
+                    BigDecimal.ZERO, errB, context.budget.decimalPrecision, mc.precision, context.budget, prov,
+                )
             }
         }
-        return powPositiveReal(bDec, eDec, negateResult = false, prov = prov, context = context)
+        return powPositiveReal(bDec, errB, eDec, errE, negateResult = false, prov = prov, context = context)
     }
 
     private fun powExactBaseRationalExp(
@@ -219,22 +364,40 @@ object NumericArithmetic {
         }
 
         val mc = workContext(context)
-        val prov = Provenance.approximate(ApproxReason.IRRATIONAL_RESULT, context.budget.decimalPrecision)
-        return powPositiveReal(absBase.toBigDecimal(mc), exp.toBigDecimal(mc), negateResult, prov, context)
+        val prov = Provenance.approximate(ApproxReason.IRRATIONAL_RESULT, context.workingPrecision)
+        val (bDec, errB) = absBase.toBigDecimalWithError(mc)
+        val (eDec, errE) = exp.toBigDecimalWithError(mc)
+        return powPositiveReal(bDec, errB, eDec, errE, negateResult, prov, context)
     }
 
     private fun powPositiveReal(
         absBase: BigDecimal,
+        errBase: BigDecimal,
         exponent: BigDecimal,
+        errExp: BigDecimal,
         negateResult: Boolean,
         prov: Provenance,
         context: ExecutionContext,
     ): MathResult<NumericValue> {
         val mc = workContext(context)
+        val errMc = ApproxDecimal.ERROR_MC
+        val baseMin = absBase.subtract(errBase, MathContext(8, RoundingMode.FLOOR))
+        if (baseMin.signum() <= 0) {
+            context.noteRequiredWorkingPrecision(mc.precision + 64)
+            return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
+        }
         val lnBase = BigDecimalMath.ln(absBase, mc, context)
             ?: return context.checkpoint()?.let { MathResult.Failure(it) }
                 ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+        val errLn = errBase.divide(baseMin, errMc)
+            .add(TWO.multiply(ApproxDecimal.halfUlp(lnBase, mc.precision), errMc), errMc)
+
         val prod = exponent.multiply(lnBase, mc)
+        val errProd = exponent.abs().multiply(errLn, errMc)
+            .add(lnBase.abs().multiply(errExp, errMc), errMc)
+            .add(errExp.multiply(errLn, errMc), errMc)
+            .add(ApproxDecimal.halfUlp(prod, mc.precision), errMc)
+
         val maxArg = BigDecimal.valueOf(context.budget.maxAbsExponent.toLong())
             .multiply(io.github.otrynosys.calcolatrice.scientific.MathConstants.ln10(MathContext.DECIMAL64))
         if (prod.compareTo(maxArg) > 0) {
@@ -246,16 +409,75 @@ object NumericArithmetic {
         val raw = BigDecimalMath.exp(prod, mc, context)
             ?: return context.checkpoint()?.let { MathResult.Failure(it) }
                 ?: MathResult.Failure(MathError.NumericalError(NumericalErrorKind.NON_CONVERGENCE))
+        val propErr = if (errProd.compareTo(BigDecimal.ONE) > 0) {
+            raw.abs().multiply(TEN, errMc)
+        } else {
+            THREE.multiply(raw.abs(), errMc).multiply(errProd, errMc)
+        }
+        val totalErr = propErr.add(TWO.multiply(ApproxDecimal.halfUlp(raw, mc.precision), errMc), errMc)
         val signed = if (negateResult) raw.negate() else raw
-        return ApproxDecimal.of(signed, context.budget, prov)
+        return ApproxDecimal.ofWorking(
+            raw = signed,
+            absError = totalErr,
+            targetPrecision = context.budget.decimalPrecision,
+            workingPrecision = mc.precision,
+            budget = context.budget,
+            provenance = prov,
+        )
+    }
+
+    /**
+     * Stima il fabbisogno di cifre di lavoro in presenza di divario d'esponente o cancellazione
+     * catastrofica tra [a] e [b], registrandolo su [context] per un eventuale retry adattivo mirato.
+     */
+    private fun noteAddSubPrecisionDemand(
+        a: BigDecimal,
+        b: BigDecimal,
+        result: BigDecimal,
+        resultErr: BigDecimal,
+        context: ExecutionContext,
+    ) {
+        val target = context.budget.decimalPrecision
+        val w = context.workingPrecision
+        val aNonZero = a.signum() != 0
+        val bNonZero = b.signum() != 0
+
+        if (aNonZero && bNonZero) {
+            val expA = ApproxDecimal.scientificExponent(a)
+            val expB = ApproxDecimal.scientificExponent(b)
+            val maxExp = maxOf(expA, expB)
+            val minExp = minOf(expA, expB)
+            val gap = maxExp - minExp
+            if (gap > 0) {
+                val neededForGap = gap + target + ADAPTIVE_SAFETY_GUARD
+                if (neededForGap > w) {
+                    context.noteRequiredWorkingPrecision(neededForGap)
+                }
+            }
+            if (result.signum() != 0) {
+                val expR = ApproxDecimal.scientificExponent(result)
+                val cancelLoss = maxExp - expR
+                if (cancelLoss > 0) {
+                    val eff = ApproxDecimal.computeEffectiveDigits(result, resultErr, w)
+                    if (eff < target + 8) {
+                        val deficit = (target + ADAPTIVE_SAFETY_GUARD - eff).coerceAtLeast(cancelLoss)
+                        context.noteRequiredWorkingPrecision(w + deficit)
+                    }
+                }
+            } else if (resultErr.signum() > 0) {
+                context.noteRequiredWorkingPrecision(maxOf(w + 64, gap + target + ADAPTIVE_SAFETY_GUARD))
+            }
+        } else if (result.signum() == 0 && resultErr.signum() > 0) {
+            context.noteRequiredWorkingPrecision(w + 64)
+        }
     }
 
     private fun workContext(context: ExecutionContext): MathContext =
-        MathContext(context.budget.decimalPrecision + GUARD_DIGITS, RoundingMode.HALF_EVEN)
+        MathContext(context.workingPrecision, RoundingMode.HALF_EVEN)
 
     private fun combinedProvenance(
         a: NumericValue,
         b: NumericValue,
         context: ExecutionContext,
-    ): Provenance = Provenance.combine(a.provenance, b.provenance, context.budget.decimalPrecision)
+    ): Provenance = Provenance.combine(a.provenance, b.provenance, context.workingPrecision)
 }
