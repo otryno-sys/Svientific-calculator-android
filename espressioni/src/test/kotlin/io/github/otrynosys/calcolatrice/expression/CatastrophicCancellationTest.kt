@@ -94,7 +94,7 @@ class CatastrophicCancellationTest {
     }
 
     @Test
-    fun `B - matrice di cancellazione 10^20..10^60 per sqrt(2), sqrt(3), ln(2), sin(10^100) a 34 e 100 cifre`() {
+    fun `B - matrice di cancellazione da 10^20 a 10^60 per sqrt(2), sqrt(3), ln(2), sin(10^100) a 34 e 100 cifre`() {
         val functions = listOf("sqrt(2)", "sqrt(3)", "ln(2)", "sin(10^100)")
         val exponents = listOf(20, 30, 40, 50, 60)
         val precisions = listOf(34, 100)
@@ -162,7 +162,7 @@ class CatastrophicCancellationTest {
     }
 
     @Test
-    fun `D - limite di 5000 cifre: successo vicino al tetto e PRECISION_LIMIT esplicito oltre il tetto`() {
+    fun `D - limite di 5000 cifre con successo vicino al tetto e PRECISION_LIMIT esplicito oltre il tetto`() {
         val budget = ComputationBudget(decimalPrecision = 34, timeoutMillis = 30_000)
 
         // Vicino al tetto: 4.900 + 34 + 24 = 4.958 <= 5.000 -> deve riuscire
@@ -229,7 +229,7 @@ class CatastrophicCancellationTest {
     }
 
     @Test
-    fun `F - sicurezza: timeout e cancellazione interrompono il calcolo adattivo`() {
+    fun `F - sicurezza timeout e cancellazione interrompono il calcolo adattivo`() {
         // Cancellazione immediata
         val cancelToken = CancellationToken().apply { cancel() }
         val cancelCtx = ExecutionContext(budget = ComputationBudget(), cancellation = cancelToken)
