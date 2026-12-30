@@ -3,10 +3,6 @@ package io.github.otrynosys.calcolatrice.kernel
 /**
  * Errori tipizzati del motore (specifica v2.5, Sezioni 7.2 e 9).
  *
- * Contiene le categorie necessarie al lexer, al parser, alla lettura dei letterali
- * e all'aritmetica esatta. Le categorie delle funzioni scientifiche e degli approssimati
- * verranno aggiunte nei passi successivi.
- *
  * Le posizioni sono indici 0-based nel testo di ingresso, quando applicabili.
  */
 sealed class MathError {
@@ -19,12 +15,25 @@ sealed class MathError {
         val detail: String? = null,
     ) : MathError()
 
+    /** Identificatore non riconosciuto in fase di valutazione (v2.5 §5.1, §7.2). */
+    data class UnknownSymbol(
+        val name: String,
+        override val position: Int? = null,
+    ) : MathError()
+
+    /** Funzionalità non ancora supportata dal valutatore corrente (mai sostituita da approssimazioni). */
+    data class UnsupportedOperation(
+        val feature: UnsupportedFeature,
+        val detail: String? = null,
+        override val position: Int? = null,
+    ) : MathError()
+
     /** Divisione per zero, `mod 0`, oppure `0^k` con `k < 0` (v2.5 §7.2, §7.3.2). */
     data class DivisionByZero(
         override val position: Int? = null,
     ) : MathError()
 
-    /** Argomento fuori dominio (v2.5 §7.2, §7.3.2). */
+    /** Argomento fuori dominio o arità non valida (v2.5 §7.2, §7.3.2). */
     data class DomainError(
         val kind: DomainErrorKind,
         override val position: Int? = null,
@@ -75,6 +84,8 @@ sealed class MathError {
 
     /** Restituisce lo stesso errore con la posizione indicata, se la categoria la prevede. */
     fun withPosition(position: Int): MathError = when (this) {
+        is UnknownSymbol -> copy(position = position)
+        is UnsupportedOperation -> copy(position = position)
         is DivisionByZero -> copy(position = position)
         is DomainError -> copy(position = position)
         is ExponentLimitExceeded -> copy(position = position)
@@ -103,10 +114,19 @@ enum class SyntaxErrorCode {
     EmptyExpression,
 }
 
+/** Funzionalità non ancora supportate dal valutatore esatto. */
+enum class UnsupportedFeature {
+    FUNCTION,
+    CONSTANT,
+    NON_INTEGER_EXPONENT,
+    SESSION_NAME,
+}
+
 /** Categorie di errore di dominio dell'aritmetica esatta. */
 enum class DomainErrorKind {
     NEGATIVE_FACTORIAL,
     NON_INTEGER_FACTORIAL,
+    INVALID_ARITY,
 }
 
 /** Risorse del calcolo esatto (v2.5 §7.1). */

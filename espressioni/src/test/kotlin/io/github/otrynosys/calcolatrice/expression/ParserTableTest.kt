@@ -23,6 +23,8 @@ class ParserTableTest {
         data class Syntax(val code: SyntaxErrorCode, val detail: String? = null) : Expect()
         data object AstHeight : Expect()
         data object ExponentLimit : Expect()
+        data class EvalValue(val expected: String) : Expect()
+        data class EvalError(val expected: MathError) : Expect()
         data class Skip(val reason: String) : Expect()
     }
 
@@ -71,6 +73,17 @@ class ParserTableTest {
                 assertTrue(res is MathResult.Failure, "Atteso ExponentLimitExceeded, ottenuto $res")
                 val err = (res as MathResult.Failure).error
                 assertTrue(err is MathError.ExponentLimitExceeded, "Atteso ExponentLimitExceeded, ottenuto $err")
+            }
+
+            is Expect.EvalValue -> {
+                val res = ExactEvaluator.evaluate(row.input)
+                assertTrue(res is MathResult.Success, "Atteso valore `${exp.expected}`, ottenuto $res")
+                assertEquals(exp.expected, (res as MathResult.Success).value.toString())
+            }
+
+            is Expect.EvalError -> {
+                val res = ExactEvaluator.evaluate(row.input)
+                assertEquals(MathResult.Failure(exp.expected), res)
             }
         }
     }
@@ -134,7 +147,7 @@ class ParserTableTest {
             Row("54", "abs(x)", Expect.Ast("Call(abs,[Id x])")),
             Row("55", "|x|", Expect.Syntax(SyntaxErrorCode.UnsupportedDelimiter, detail = "|")),
             Row("56", "xy", Expect.Ast("Id xy")),
-            Row("56-eval", "xy", Expect.Skip("Valutazione (`UnknownSymbol`) non autorizzata nell'Incarico 004")),
+            Row("56-eval", "xy", Expect.EvalError(MathError.UnknownSymbol("xy"))),
             Row("57", "x y", Expect.Ast("Mul(Id x, Id y)")),
             Row("58", "x 2", Expect.Syntax(SyntaxErrorCode.NumberAfterOperand)),
             Row("59", "2^3 4", Expect.Syntax(SyntaxErrorCode.NumberAfterOperand)),
@@ -157,11 +170,11 @@ class ParserTableTest {
             Row("75", "2 e", Expect.Ast("Mul(Num 2, Id e)")),
             Row("76", "2exp(x)", Expect.Ast("Mul(Num 2, Call(exp,[Id x]))")),
             Row("77", "7 mod 3", Expect.Ast("Mod(Num 7, Num 3)")),
-            Row("77-eval", "7 mod 3", Expect.Skip("Valutazione (`mod` → 1) non autorizzata nell'Incarico 004")),
+            Row("77-eval", "7 mod 3", Expect.EvalValue("1")),
             Row("78", "-7 mod 3", Expect.Ast("Mod(Neg(Num 7), Num 3)")),
-            Row("78-eval", "-7 mod 3", Expect.Skip("Valutazione (`-7 mod 3` → 2) non autorizzata nell'Incarico 004")),
+            Row("78-eval", "-7 mod 3", Expect.EvalValue("2")),
             Row("79", "7 mod 0", Expect.Ast("Mod(Num 7, Num 0)")),
-            Row("79-eval", "7 mod 0", Expect.Skip("Valutazione (`DivisionByZero`) non autorizzata nell'Incarico 004")),
+            Row("79-eval", "7 mod 0", Expect.EvalError(MathError.DivisionByZero())),
             Row("80a", "(".repeat(250) + "1" + ")".repeat(250), Expect.AstHeight),
             Row("80b", (1..250).joinToString("+") { "1" }, Expect.AstHeight),
             Row("81", "1E+1000000000", Expect.ExponentLimit),
