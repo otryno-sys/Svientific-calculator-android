@@ -237,6 +237,14 @@ class ParserEdgeAndLimitsTest {
         // Iperboliche rinviate (B1): sinh è classificato UNKNOWN, quindi `sinh(x)` = Mul(Id sinh, Id x)
         val r4 = ExpressionParser.parse("sinh(x)") as MathResult.Success
         assertEquals("Mul(Id sinh, Id x)", r4.value.toString())
+
+        // Simbolo matematico × (U+00D7): stessa precedenza di *, nessuna ambiguità con x/xy
+        assertEquals("Mul(Div(Num 1, Num 2), Id x)", (ExpressionParser.parse("1/2×x") as MathResult.Success).value.toString())
+        assertEquals("Div(Num 1, Mul(Num 2, Id x))", (ExpressionParser.parse("1/2x") as MathResult.Success).value.toString())
+        assertEquals("Mul(Call(sin,[Num 2]), Id x)", (ExpressionParser.parse("sin 2×x") as MathResult.Success).value.toString())
+        assertEquals("Mul(Call(sin,[Id x]), Call(cos,[Id x]))", (ExpressionParser.parse("sin x × cos x") as MathResult.Success).value.toString())
+        assertEquals("Mul(Id x, Id y)", (ExpressionParser.parse("x×y") as MathResult.Success).value.toString())
+        assertEquals("Id xy", (ExpressionParser.parse("xy") as MathResult.Success).value.toString())
     }
 
     @Test

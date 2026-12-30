@@ -1,0 +1,138 @@
+package io.github.otrynosys.calcolatrice.ui
+
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.CreationExtras
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+/**
+ * ViewModel della calcolatrice: sopravvive alle rotazioni/cambi configurazione in memoria
+ * e persiste lo stato di sessione in [SavedStateHandle] (oltre alla preferenza DEC/FRAZ
+ * in [DisplayModeStorage]).
+ */
+class CalculatorViewModel(
+    private val savedStateHandle: SavedStateHandle,
+    displayModeStorage: DisplayModeStorage,
+    workerExecutor: Executor? = null,
+    uiExecutor: Executor? = null,
+) : ViewModel() {
+
+    private val ownedWorker: ExecutorService? = if (workerExecutor == null) {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "calcolatrice-worker").apply { isDaemon = true }
+        }
+    } else {
+        null
+    }
+
+    private val effectiveWorker: Executor = workerExecutor ?: ownedWorker!!
+    private val effectiveUi: Executor = uiExecutor ?: run {
+        val handler = Handler(Looper.getMainLooper())
+        Executor { task -> handler.post(task) }
+    }
+
+    private val initialState: CalculatorUiState = restoreFromHandle(savedStateHandle, displayModeStorage)
+
+    private val _uiState = mutableStateOf(initialState)
+    val uiState: State<CalculatorUiState> = _uiState
+
+    private val controller = CalculatorController(
+        workerExecutor = effectiveWorker,
+        uiExecutor = effectiveUi,
+        displayModeStorage = displayModeStorage,
+        initialState = initialState,
+        onStateChanged = { newState ->
+            _uiState.value = newState
+            saveToHandle(savedStateHandle, CalculatorSessionSnapshot.fromUiState(newState))
+        },
+    )
+
+    fun append(snippet: String) = controller.append(snippet)
+
+    fun backspace() = controller.backspace()
+
+    fun clear() = controller.clear()
+
+    fun evaluate() = controller.evaluate()
+
+    fun toggleDisplayMode() = controller.toggleDisplayMode()
+
+    fun setMemory(value: io.github.otrynosys.calcolatrice.number.ExactNumber?) =
+        controller.setMemory(value)
+
+    override fun onCleared() {
+        controller.cancelRunning()
+        ownedWorker?.shutdownNow()
+        super.onCleared()
+    }
+
+    companion object {
+        private const val KEY_HAS_STATE = "has_state"
+        private const val KEY_EXPRESSION = "expression"
+        private const val KEY_LAST_RES_NUM = "last_res_num"
+        private const val KEY_LAST_RES_DEN = "last_res_den"
+        private const val KEY_IS_EDITING = "is_editing"
+        private const val KEY_ANS_NUM = "ans_num"
+        private const val KEY_ANS_DEN = "ans_den"
+        private const val KEY_MEM_NUM = "mem_num"
+        private const val KEY_MEM_DEN = "mem_den"
+        private const val KEY_DISPLAY_MODE = "display_mode"
+        private const val KEY_ERROR_MSG = "error_msg"
+
+        fun factory(displayModeStorage: DisplayModeStorage): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(
+                    modelClass: Class<T>,
+                    extras: CreationExtras,
+                ): T {
+                    val handle = extras.createSavedStateHandle()
+                    return CalculatorViewModel(handle, displayModeStorage) as T
+                }
+            }
+
+        private fun restoreFromHandle(
+            handle: SavedStateHandle,
+            displayModeStorage: DisplayModeStorage,
+        ): CalculatorUiState {
+            if (handle.get<Boolean>(KEY_HAS_STATE) != true) {
+                return CalculatorUiState(displayMode = displayModeStorage.load())
+            }
+            val snapshot = CalculatorSessionSnapshot(
+                expression = handle.get<String>(KEY_EXPRESSION) ?: "",
+                lastResultNum = handle.get<String>(KEY_LAST_RES_NUM),
+                lastResultDen = handle.get<String>(KEY_LAST_RES_DEN),
+                isEditing = handle.get<Boolean>(KEY_IS_EDITING) ?: true,
+                ansNum = handle.get<String>(KEY_ANS_NUM),
+                ansDen = handle.get<String>(KEY_ANS_DEN),
+                memoryNum = handle.get<String>(KEY_MEM_NUM),
+                memoryDen = handle.get<String>(KEY_MEM_DEN),
+                displayMode = handle.get<String>(KEY_DISPLAY_MODE) ?: displayModeStorage.load().name,
+                errorMessage = handle.get<String>(KEY_ERROR_MSG),
+            )
+            return snapshot.toUiState()
+        }
+
+        private fun saveToHandle(handle: SavedStateHandle, snapshot: CalculatorSessionSnapshot) {
+            handle[KEY_HAS_STATE] = true
+            handle[KEY_EXPRESSION] = snapshot.expression
+            handle[KEY_LAST_RES_NUM] = snapshot.lastResultNum
+            handle[KEY_LAST_RES_DEN] = snapshot.lastResultDen
+            handle[KEY_IS_EDITING] = snapshot.isEditing
+            handle[KEY_ANS_NUM] = snapshot.ansNum
+            handle[KEY_ANS_DEN] = snapshot.ansDen
+            handle[KEY_MEM_NUM] = snapshot.memoryNum
+            handle[KEY_MEM_DEN] = snapshot.memoryDen
+            handle[KEY_DISPLAY_MODE] = snapshot.displayMode
+            handle[KEY_ERROR_MSG] = snapshot.errorMessage
+        }
+    }
+}

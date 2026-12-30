@@ -1,5 +1,8 @@
 package io.github.otrynosys.calcolatrice.ui
 
+import io.github.otrynosys.calcolatrice.number.DisplayMode
+import io.github.otrynosys.calcolatrice.number.ExactInteger
+import io.github.otrynosys.calcolatrice.number.ExactNumber
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -18,12 +21,15 @@ class CalculatorControllerTest {
     private val directExecutor = Executor { it.run() }
 
     @Test
-    fun `inserimento tasti, backspace e clear aggiornano lo stato`() {
+    fun `inserimento tasti, simbolo moltiplicazione, backspace e clear aggiornano lo stato`() {
         val controller = CalculatorController(
             workerExecutor = directExecutor,
             uiExecutor = directExecutor,
             onStateChanged = {},
         )
+
+        // Modalità predefinita alla prima installazione: DEC.
+        assertEquals(DisplayMode.DEC, controller.state.displayMode)
 
         controller.append("1")
         controller.append("/")
@@ -33,11 +39,22 @@ class CalculatorControllerTest {
         controller.append("/")
         controller.append("6")
         assertEquals("1/3+1/6", controller.state.expression)
+        assertTrue(controller.state.isEditing)
 
         controller.evaluate()
-        assertEquals("= 1/2", controller.state.result)
+        assertEquals("0.5", controller.state.result)
+        assertEquals(ExactNumber.of(1, 2), controller.state.lastExactResult)
+        assertEquals(ExactNumber.of(1, 2), controller.state.ans)
+        assertFalse(controller.state.isEditing)
         assertNull(controller.state.errorMessage)
         assertFalse(controller.state.isCalculating)
+
+        // Cambio modalità dopo il calcolo senza rieseguire evaluate().
+        controller.toggleDisplayMode()
+        assertEquals(DisplayMode.FRAZ, controller.state.displayMode)
+        assertEquals("1/2", controller.state.result)
+        assertEquals(ExactNumber.of(1, 2), controller.state.lastExactResult)
+        assertEquals(ExactNumber.of(1, 2), controller.state.ans)
 
         controller.append(" mod ")
         controller.backspace()
@@ -47,8 +64,108 @@ class CalculatorControllerTest {
         controller.backspace()
         assertEquals("1/3+1/6", controller.state.expression)
 
+        // clear() pulisce display ma conserva displayMode, Ans e memoria M.
+        controller.setMemory(ExactNumber.of(7, 5))
         controller.clear()
-        assertEquals(CalculatorUiState(), controller.state)
+        assertEquals("", controller.state.expression)
+        assertEquals("", controller.state.result)
+        assertNull(controller.state.lastExactResult)
+        assertTrue(controller.state.isEditing)
+        assertEquals(DisplayMode.FRAZ, controller.state.displayMode)
+        assertEquals(ExactNumber.of(1, 2), controller.state.ans)
+        assertEquals(ExactNumber.of(7, 5), controller.state.memory)
+    }
+
+    @Test
+    fun `risultati attesi DEC e FRAZ e cambio modalita dopo il calcolo senza alterare valori esatti`() {
+        val storage = InMemoryDisplayModeStorage()
+        val controller = CalculatorController(
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+            displayModeStorage = storage,
+            onStateChanged = {},
+        )
+        controller.setMemory(ExactNumber.of(1, 3))
+
+        val cases = listOf(
+            Triple("0.1+0.2", "0.3", "3/10"),
+            Triple("1/2", "0.5", "1/2"),
+            Triple("1/8", "0.125", "1/8"),
+            Triple("1/3", "≈0.3333333333", "1/3"),
+            Triple("22/7", "≈3.1428571429", "22/7"),
+        )
+
+        for ((expr, expectedDec, expectedFraz) in cases) {
+            controller.setDisplayMode(DisplayMode.DEC)
+            controller.clear()
+            controller.append(expr)
+            controller.evaluate()
+            assertEquals(expectedDec, controller.state.result, "DEC per $expr")
+            val exactAfterEval = controller.state.lastExactResult
+            assertNotNull(exactAfterEval)
+
+            // Toggle DEC -> FRAZ senza ripetere il calcolo.
+            controller.toggleDisplayMode()
+            assertEquals(expectedFraz, controller.state.result, "FRAZ per $expr")
+            assertEquals(exactAfterEval, controller.state.lastExactResult)
+            assertEquals(exactAfterEval, controller.state.ans)
+            assertEquals(ExactNumber.of(1, 3), controller.state.memory)
+
+            // Toggle FRAZ -> DEC senza ripetere il calcolo.
+            controller.toggleDisplayMode()
+            assertEquals(expectedDec, controller.state.result, "Ritorno a DEC per $expr")
+            assertEquals(exactAfterEval, controller.state.lastExactResult)
+        }
+    }
+
+    @Test
+    fun `persistenza della modalita DEC o FRAZ dopo chiusura e riapertura`() {
+        val storage = InMemoryDisplayModeStorage()
+
+        val firstRun = CalculatorController(
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+            displayModeStorage = storage,
+            onStateChanged = {},
+        )
+        assertEquals(DisplayMode.DEC, firstRun.state.displayMode)
+
+        firstRun.toggleDisplayMode()
+        assertEquals(DisplayMode.FRAZ, firstRun.state.displayMode)
+
+        // Simulazione riavvio app: nuovo controller con lo stesso storage persistente.
+        val secondRun = CalculatorController(
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+            displayModeStorage = storage,
+            onStateChanged = {},
+        )
+        assertEquals(DisplayMode.FRAZ, secondRun.state.displayMode)
+        secondRun.append("1/3")
+        secondRun.evaluate()
+        assertEquals("1/3", secondRun.state.result)
+    }
+
+    @Test
+    fun `moltiplicazione visualizzata con simbolo × e valutata correttamente`() {
+        val controller = CalculatorController(
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+            onStateChanged = {},
+        )
+        controller.append("6")
+        controller.append("×")
+        controller.append("7")
+        assertEquals("6×7", controller.state.expression)
+        controller.evaluate()
+        assertEquals("42", controller.state.result)
+
+        // Anche un eventuale '*' viene normalizzato a '×' nella visualizzazione.
+        controller.clear()
+        controller.append("3*4")
+        assertEquals("3×4", controller.state.expression)
+        controller.evaluate()
+        assertEquals("12", controller.state.result)
     }
 
     @Test
@@ -79,7 +196,7 @@ class CalculatorControllerTest {
             controller.evaluate()
 
             assertTrue(done.await(5, TimeUnit.SECONDS), "Timeout attesa worker")
-            assertEquals("= 4", controller.state.result)
+            assertEquals("4", controller.state.result)
             assertEquals("test-calc-worker", workerThreadRef.get())
             assertNotEquals(callerThread, workerThreadRef.get())
         } finally {
@@ -128,10 +245,38 @@ class CalculatorControllerTest {
         assertTrue(controller.state.isCalculating)
 
         controller.clear()
-        assertEquals(CalculatorUiState(), controller.state)
+        assertEquals("", controller.state.expression)
+        assertEquals("", controller.state.result)
+        assertFalse(controller.state.isCalculating)
 
         // Il task precedente termina dopo clear(): non deve sovrascrivere lo stato pulito.
         pendingTasks.removeFirst().run()
-        assertEquals(CalculatorUiState(), controller.state)
+        assertEquals("", controller.state.expression)
+        assertEquals("", controller.state.result)
+        assertFalse(controller.state.isCalculating)
+        assertEquals(null, controller.state.ans)
+    }
+
+    @Test
+    fun `snapshot conserva espressione, risultato, modifica, Ans, M e modalita DEC o FRAZ`() {
+        val controller = CalculatorController(
+            workerExecutor = directExecutor,
+            uiExecutor = directExecutor,
+            onStateChanged = {},
+        )
+        controller.append("1/3")
+        controller.evaluate()
+        controller.setMemory(ExactInteger.of(99))
+        controller.toggleDisplayMode() // FRAZ
+        controller.append("+2×5") // modifica espressione -> isEditing = true
+
+        val restored = controller.snapshot().toUiState()
+        assertEquals("1/3+2×5", restored.expression)
+        assertEquals("1/3", restored.result)
+        assertEquals(ExactNumber.of(1, 3), restored.lastExactResult)
+        assertTrue(restored.isEditing)
+        assertEquals(ExactNumber.of(1, 3), restored.ans)
+        assertEquals(ExactInteger.of(99), restored.memory)
+        assertEquals(DisplayMode.FRAZ, restored.displayMode)
     }
 }

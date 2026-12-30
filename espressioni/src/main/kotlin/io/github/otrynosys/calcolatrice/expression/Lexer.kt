@@ -78,7 +78,7 @@ internal class Lexer(
             val singleType = when (ch) {
                 '+' -> TokenType.PLUS
                 '-' -> TokenType.MINUS
-                '*' -> TokenType.STAR
+                '*', '×' -> TokenType.STAR
                 '/' -> TokenType.SLASH
                 '^' -> TokenType.CARET
                 '!' -> TokenType.BANG
