@@ -19,6 +19,7 @@ class ComputationBudget(
     val decimalPrecision: Int = DEFAULT_DECIMAL_PRECISION,
     val maxIterations: Int = 1_000,
     val timeoutMillis: Long = 10_000,
+    val maxTraceSteps: Int = TraceRecorder.DEFAULT_MAX_STEPS,
 ) {
     init {
         require(maxInputChars > 0) { "maxInputChars deve essere positivo" }
@@ -38,6 +39,7 @@ class ComputationBudget(
         }
         require(maxIterations > 0) { "maxIterations deve essere positivo" }
         require(timeoutMillis in 1..MAX_TIMEOUT_MILLIS) { "timeoutMillis fuori intervallo" }
+        require(maxTraceSteps > 0) { "maxTraceSteps deve essere positivo" }
     }
 
     companion object {

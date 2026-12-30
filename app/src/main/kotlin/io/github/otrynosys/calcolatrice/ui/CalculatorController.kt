@@ -6,9 +6,11 @@ import io.github.otrynosys.calcolatrice.kernel.AngleUnit
 import io.github.otrynosys.calcolatrice.kernel.ApproxReason
 import io.github.otrynosys.calcolatrice.kernel.CancellationToken
 import io.github.otrynosys.calcolatrice.kernel.ComputationBudget
+import io.github.otrynosys.calcolatrice.kernel.EvaluationTrace
 import io.github.otrynosys.calcolatrice.kernel.ExecutionContext
 import io.github.otrynosys.calcolatrice.kernel.MathError
 import io.github.otrynosys.calcolatrice.kernel.MathResult
+import io.github.otrynosys.calcolatrice.kernel.TraceLevel
 import io.github.otrynosys.calcolatrice.number.ApproxDecimal
 import io.github.otrynosys.calcolatrice.number.DisplayMode
 import io.github.otrynosys.calcolatrice.number.ExactInteger
@@ -27,6 +29,14 @@ data class CalculationHistoryEntry(
     val result: String,
 )
 
+/** Snapshot dell'ambiente esatto usato nell'ultima valutazione (per il Procedimento). */
+data class LastEvaluationContext(
+    val expression: String,
+    val env: EvaluationEnvironment,
+    val displayMode: DisplayMode,
+    val showFullPrecision: Boolean,
+)
+
 data class CalculatorUiState(
     val expression: String = "",
     val result: String = "",
@@ -38,6 +48,10 @@ data class CalculatorUiState(
     val showFullPrecision: Boolean = false,
     val angleUnit: AngleUnit = AngleUnit.RADIANS,
     val history: List<CalculationHistoryEntry> = emptyList(),
+    val isProcedureVisible: Boolean = false,
+    val traceLevel: TraceLevel = TraceLevel.ESSENTIAL,
+    val procedureTrace: EvaluationTrace? = null,
+    val isTracingProcedure: Boolean = false,
     val errorMessage: String? = null,
     val statusMessage: String? = null,
     val isCalculating: Boolean = false,
@@ -64,11 +78,13 @@ data class CalculatorSessionSnapshot(
     val angleUnit: String = AngleUnit.RADIANS.name,
     val historyExpressions: List<String> = emptyList(),
     val historyResults: List<String> = emptyList(),
+    val traceLevel: String = TraceLevel.ESSENTIAL.name,
     val errorMessage: String? = null,
 ) {
     fun toUiState(): CalculatorUiState {
         val mode = if (displayMode == DisplayMode.FRAZ.name) DisplayMode.FRAZ else DisplayMode.DEC
         val unit = if (angleUnit == AngleUnit.DEGREES.name) AngleUnit.DEGREES else AngleUnit.RADIANS
+        val level = TraceLevel.entries.firstOrNull { it.name == traceLevel } ?: TraceLevel.ESSENTIAL
         val lastValue = decodeNumeric(lastResultNum, lastResultDen)
         val sigDigits = if (showFullPrecision) {
             ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
@@ -98,6 +114,7 @@ data class CalculatorSessionSnapshot(
             showFullPrecision = showFullPrecision,
             angleUnit = unit,
             history = restoredHistory,
+            traceLevel = level,
             errorMessage = errorMessage,
             statusMessage = null,
             isCalculating = false,
@@ -125,6 +142,7 @@ data class CalculatorSessionSnapshot(
                 angleUnit = state.angleUnit.name,
                 historyExpressions = state.history.map { it.expression },
                 historyResults = state.history.map { it.result },
+                traceLevel = state.traceLevel.name,
                 errorMessage = state.errorMessage,
             )
         }
@@ -190,9 +208,16 @@ class CalculatorController(
     private val onStateChanged: (CalculatorUiState) -> Unit,
 ) {
     private val requestCounter = AtomicLong(0L)
+    private val traceRequestCounter = AtomicLong(0L)
 
     @Volatile
     private var activeToken: CancellationToken? = null
+
+    @Volatile
+    private var activeTraceToken: CancellationToken? = null
+
+    @Volatile
+    private var lastEvaluationContext: LastEvaluationContext? = null
 
     @Volatile
     var state: CalculatorUiState = initialState ?: CalculatorUiState(
@@ -366,12 +391,17 @@ class CalculatorController(
 
     fun clear() {
         cancelRunning()
+        cancelTraceRunning()
+        lastEvaluationContext = null
         updateState(
             state.copy(
                 expression = "",
                 result = "",
                 lastResult = null,
                 isEditing = true,
+                isProcedureVisible = false,
+                procedureTrace = null,
+                isTracingProcedure = false,
                 errorMessage = null,
                 statusMessage = null,
                 isCalculating = false,
@@ -547,6 +577,75 @@ class CalculatorController(
         updateState(state.copy(history = emptyList(), statusMessage = "Cronologia svuotata."))
     }
 
+    /** Apre o chiude il pannello Procedimento; all'apertura avvia la traccia on-demand senza alterare risultato, Ans, M o cronologia. */
+    fun toggleProcedurePanel() {
+        if (state.isProcedureVisible) {
+            closeProcedurePanel()
+            return
+        }
+        val snapshotCtx = lastEvaluationContext
+        val targetExpr = snapshotCtx?.expression ?: state.expression
+        if (targetExpr.isBlank()) {
+            updateState(state.copy(statusMessage = "Inserisci o calcola un'espressione per il procedimento."))
+            return
+        }
+        if (state.procedureTrace != null && state.procedureTrace?.expression == targetExpr) {
+            updateState(state.copy(isProcedureVisible = true, statusMessage = null))
+            return
+        }
+        requestProcedure(snapshotCtx)
+    }
+
+    /** Chiude il pannello Procedimento senza alterare alcun dato di calcolo. */
+    fun closeProcedurePanel() {
+        cancelTraceRunning()
+        updateState(state.copy(isProcedureVisible = false, isTracingProcedure = false))
+    }
+
+    /** Cambia il livello di dettaglio del procedimento (Essenziale / Completo / Tecnico) senza ricalcolare. */
+    fun setTraceLevel(level: TraceLevel) {
+        updateState(state.copy(traceLevel = level))
+    }
+
+    private fun requestProcedure(snapshotCtx: LastEvaluationContext?) {
+        val expr = snapshotCtx?.expression ?: state.expression
+        val env = snapshotCtx?.env ?: EvaluationEnvironment(
+            angleUnit = state.angleUnit,
+            ans = state.ans,
+            memory = state.memory,
+        )
+        cancelTraceRunning()
+        val traceId = traceRequestCounter.incrementAndGet()
+        val token = CancellationToken()
+        activeTraceToken = token
+
+        updateState(
+            state.copy(
+                isProcedureVisible = true,
+                isTracingProcedure = true,
+                statusMessage = null,
+            ),
+        )
+
+        workerExecutor.execute {
+            val traced = ScientificEvaluator.evaluateWithTrace(
+                input = expr,
+                env = env,
+                budget = budget,
+                cancellation = token,
+            )
+            uiExecutor.execute {
+                if (traceRequestCounter.get() != traceId) return@execute
+                updateState(
+                    state.copy(
+                        procedureTrace = traced.trace,
+                        isTracingProcedure = false,
+                    ),
+                )
+            }
+        }
+    }
+
     /** Aggiorna la memoria M (preservata su rotazione e cambio DEC/FRAZ). */
     fun setMemory(value: NumericValue?) {
         updateState(state.copy(memory = value))
@@ -559,7 +658,14 @@ class CalculatorController(
             ans = state.ans,
             memory = state.memory,
         )
+        val evalSnapshot = LastEvaluationContext(
+            expression = expr,
+            env = env,
+            displayMode = state.displayMode,
+            showFullPrecision = state.showFullPrecision,
+        )
         cancelRunning()
+        cancelTraceRunning()
 
         val requestId = requestCounter.incrementAndGet()
         val token = CancellationToken()
@@ -569,6 +675,8 @@ class CalculatorController(
             state.copy(
                 errorMessage = null,
                 statusMessage = null,
+                procedureTrace = null,
+                isTracingProcedure = false,
                 isCalculating = true,
             ),
         )
@@ -581,6 +689,7 @@ class CalculatorController(
                 if (requestCounter.get() != requestId) return@execute
                 when (outcome) {
                     is MathResult.Success -> {
+                        lastEvaluationContext = evalSnapshot
                         val value = outcome.value
                         val formatted = ExactResultFormatter.format(
                             value = value,
@@ -628,6 +737,7 @@ class CalculatorController(
                         if (outcome.error is MathError.Cancelled) {
                             updateState(state.copy(isCalculating = false))
                         } else {
+                            lastEvaluationContext = evalSnapshot
                             updateState(
                                 state.copy(
                                     result = "",
@@ -658,6 +768,12 @@ class CalculatorController(
         requestCounter.incrementAndGet()
         activeToken?.cancel()
         activeToken = null
+    }
+
+    private fun cancelTraceRunning() {
+        traceRequestCounter.incrementAndGet()
+        activeTraceToken?.cancel()
+        activeTraceToken = null
     }
 
     private fun updateState(newState: CalculatorUiState) {

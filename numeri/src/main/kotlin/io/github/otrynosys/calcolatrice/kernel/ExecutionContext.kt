@@ -31,6 +31,7 @@ class ExecutionContext(
     val budget: ComputationBudget = ComputationBudget(),
     val cancellation: CancellationToken = CancellationToken(),
     private val clock: MonotonicClock = MonotonicClock.SYSTEM,
+    val trace: TraceRecorder? = null,
 ) {
     private val startNanos = clock.nanoTime()
     private val timeoutNanos = budget.timeoutMillis * 1_000_000L

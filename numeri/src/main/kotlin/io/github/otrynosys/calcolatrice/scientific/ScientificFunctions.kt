@@ -430,6 +430,16 @@ object ScientificFunctions {
         val intDigits = if (q.signum() == 0) 0 else q.abs().toString().length
         val cancelDigits = if (r.signum() == 0) 0 else maxOf(0, -(r.precision() - r.scale() - 1))
         val remainingDigits = MathConstants.PI_DIGITS - intDigits - cancelDigits
+        context.trace?.let { recorder ->
+            val rCompact = ApproxDecimal.stripTrailingZerosSafe(r.round(MathContext(10, RoundingMode.HALF_UP))).toString()
+            recorder.pendingTrigReduction = io.github.otrynosys.calcolatrice.kernel.TrigReductionInfo(
+                piDigits = MathConstants.PI_DIGITS,
+                quotientDigits = intDigits,
+                reducedArgument = rCompact,
+                remainingReliableDigits = remainingDigits,
+                angleUnit = AngleUnit.RADIANS,
+            )
+        }
         if (remainingDigits < workMc.precision + 8) {
             return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
         }

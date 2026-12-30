@@ -1,17 +1,26 @@
 package io.github.otrynosys.calcolatrice.expression
 
 import io.github.otrynosys.calcolatrice.kernel.AngleUnit
+import io.github.otrynosys.calcolatrice.kernel.ApproxReason
+import io.github.otrynosys.calcolatrice.kernel.CancellationToken
 import io.github.otrynosys.calcolatrice.kernel.ComputationBudget
 import io.github.otrynosys.calcolatrice.kernel.DomainErrorKind
+import io.github.otrynosys.calcolatrice.kernel.EvaluationTrace
 import io.github.otrynosys.calcolatrice.kernel.ExactResource
+import io.github.otrynosys.calcolatrice.kernel.Exactness
 import io.github.otrynosys.calcolatrice.kernel.ExecutionContext
 import io.github.otrynosys.calcolatrice.kernel.MathError
 import io.github.otrynosys.calcolatrice.kernel.MathResult
+import io.github.otrynosys.calcolatrice.kernel.StepCategory
+import io.github.otrynosys.calcolatrice.kernel.TraceRecorder
 import io.github.otrynosys.calcolatrice.kernel.UnsupportedFeature
+import io.github.otrynosys.calcolatrice.number.ApproxDecimal
+import io.github.otrynosys.calcolatrice.number.DisplayMode
 import io.github.otrynosys.calcolatrice.number.ExactArithmetic
 import io.github.otrynosys.calcolatrice.number.ExactInteger
 import io.github.otrynosys.calcolatrice.number.ExactNumber
 import io.github.otrynosys.calcolatrice.number.ExactRational
+import io.github.otrynosys.calcolatrice.number.ExactResultFormatter
 import io.github.otrynosys.calcolatrice.number.NumericArithmetic
 import io.github.otrynosys.calcolatrice.number.NumericValue
 import io.github.otrynosys.calcolatrice.scientific.ScientificFunctions
@@ -23,6 +32,12 @@ data class EvaluationEnvironment(
     val memory: NumericValue? = null,
 )
 
+/** Esito di una valutazione con traccia opt-in del procedimento matematico. */
+data class TracedEvaluation(
+    val result: MathResult<NumericValue>,
+    val trace: EvaluationTrace,
+)
+
 /**
  * Valutatore scientifico completo sull'AST con visita post-ordine interamente iterativa
  * (v2.5 §6.2, §7 e allegato decisioni B1–B2).
@@ -30,11 +45,14 @@ data class EvaluationEnvironment(
  * - Conserva i risultati razionali esatti ([ExactInteger], [ExactRational]) ogni volta che il
  *   risultato è matematicamente esatto (tabella §7.4 e casi esatti B2: `ln(e) = 1`, `sin`/`cos`/`tan`
  *   di multipli razionali espliciti di `π`, radici perfette, potenze razionali perfette).
- * - Usa [io.github.otrynosys.calcolatrice.number.ApproxDecimal] (34 cifre predefinite, max 100)
- *   con `Provenance` esplicita per i risultati irrazionali o con operandi approssimati.
- * - Nessuna libreria matematica esterna a runtime; compatibile Android API 24.
+ * - Usa [ApproxDecimal] (34 cifre predefinite, max 100) con `Provenance` esplicita per i risultati
+ *   irrazionali o con operandi approssimati.
+ * - Tracciamento del procedimento rigorosamente opt-in: quando `context.trace == null` non alloca
+ *   alcun oggetto o stringa di tracciamento.
  */
 object ScientificEvaluator {
+
+    private const val INTERNAL_GUARD_DIGITS = 16
 
     private enum class FrameKind { NORMAL, LN_OF_EXP, PYTHAGOREAN_TRIG }
 
@@ -50,12 +68,18 @@ object ScientificEvaluator {
         env: EvaluationEnvironment = EvaluationEnvironment(),
         context: ExecutionContext = ExecutionContext(),
     ): MathResult<NumericValue> {
+        val trace = context.trace
         val frames = ArrayDeque<Frame>()
         val values = ArrayDeque<NumericValue>()
         frames.addLast(Frame(node, expanded = false))
 
         while (frames.isNotEmpty()) {
-            context.checkpoint()?.let { return MathResult.Failure(it) }
+            context.checkpoint()?.let { err ->
+                if (trace != null && err !is MathError.Cancelled) {
+                    recordErrorStep(trace, node, err)
+                }
+                return MathResult.Failure(err)
+            }
 
             val frame = frames.removeLast()
             val current = frame.node
@@ -64,14 +88,35 @@ object ScientificEvaluator {
                 when (current) {
                     is SyntaxNode.NumberLiteral -> {
                         val v = current.value
-                        checkExactLimits(v, context.budget)?.let { return it }
+                        checkExactLimits(v, context.budget)?.let { failure ->
+                            if (trace != null) recordErrorStep(trace, current, failure.error)
+                            return failure
+                        }
                         values.addLast(v)
                     }
 
                     is SyntaxNode.PiConstant -> {
                         when (val piRes = ScientificFunctions.pi(context)) {
-                            is MathResult.Success -> values.addLast(piRes.value)
-                            is MathResult.Failure -> return piRes
+                            is MathResult.Success -> {
+                                values.addLast(piRes.value)
+                                if (trace != null) {
+                                    recordValueStep(
+                                        trace = trace,
+                                        category = StepCategory.CONSTANT,
+                                        node = current,
+                                        value = piRes.value,
+                                        description = "Costante irrazionale π (approssimazione decimale)",
+                                        essential = false,
+                                        budget = context.budget,
+                                    )
+                                }
+                            }
+                            is MathResult.Failure -> {
+                                if (trace != null && piRes.error !is MathError.Cancelled) {
+                                    recordErrorStep(trace, current, piRes.error)
+                                }
+                                return piRes
+                            }
                         }
                     }
 
@@ -80,13 +125,31 @@ object ScientificEvaluator {
                             NameKind.CONSTANT -> {
                                 if (current.name == "e") {
                                     when (val eRes = ScientificFunctions.e(context)) {
-                                        is MathResult.Success -> values.addLast(eRes.value)
-                                        is MathResult.Failure -> return eRes
+                                        is MathResult.Success -> {
+                                            values.addLast(eRes.value)
+                                            if (trace != null) {
+                                                recordValueStep(
+                                                    trace = trace,
+                                                    category = StepCategory.CONSTANT,
+                                                    node = current,
+                                                    value = eRes.value,
+                                                    description = "Costante irrazionale e (approssimazione decimale)",
+                                                    essential = false,
+                                                    budget = context.budget,
+                                                )
+                                            }
+                                        }
+                                        is MathResult.Failure -> {
+                                            if (trace != null && eRes.error !is MathError.Cancelled) {
+                                                recordErrorStep(trace, current, eRes.error)
+                                            }
+                                            return eRes
+                                        }
                                     }
                                 } else {
-                                    return MathResult.Failure(
-                                        MathError.UnsupportedOperation(UnsupportedFeature.CONSTANT, current.name),
-                                    )
+                                    val err = MathError.UnsupportedOperation(UnsupportedFeature.CONSTANT, current.name)
+                                    if (trace != null) recordErrorStep(trace, current, err)
+                                    return MathResult.Failure(err)
                                 }
                             }
 
@@ -98,21 +161,39 @@ object ScientificEvaluator {
                                 }
                                 if (resolved != null) {
                                     values.addLast(resolved)
+                                    if (trace != null) {
+                                        val label = if (current.name == "Ans") {
+                                            "Sostituzione risultato precedente (Ans)"
+                                        } else {
+                                            "Sostituzione valore in memoria (M)"
+                                        }
+                                        recordValueStep(
+                                            trace = trace,
+                                            category = StepCategory.CONSTANT,
+                                            node = current,
+                                            value = resolved,
+                                            description = label,
+                                            essential = true,
+                                            budget = context.budget,
+                                        )
+                                    }
                                 } else {
-                                    return MathResult.Failure(
-                                        MathError.UnsupportedOperation(UnsupportedFeature.SESSION_NAME, current.name),
-                                    )
+                                    val err = MathError.UnsupportedOperation(UnsupportedFeature.SESSION_NAME, current.name)
+                                    if (trace != null) recordErrorStep(trace, current, err)
+                                    return MathResult.Failure(err)
                                 }
                             }
 
                             NameKind.UNKNOWN, NameKind.KEYWORD -> {
-                                return MathResult.Failure(MathError.UnknownSymbol(current.name))
+                                val err = MathError.UnknownSymbol(current.name)
+                                if (trace != null) recordErrorStep(trace, current, err)
+                                return MathResult.Failure(err)
                             }
 
                             NameKind.FUNCTION -> {
-                                return MathResult.Failure(
-                                    MathError.UnsupportedOperation(UnsupportedFeature.FUNCTION, current.name),
-                                )
+                                val err = MathError.UnsupportedOperation(UnsupportedFeature.FUNCTION, current.name)
+                                if (trace != null) recordErrorStep(trace, current, err)
+                                return MathResult.Failure(err)
                             }
                         }
                     }
@@ -160,7 +241,9 @@ object ScientificEvaluator {
 
                     is SyntaxNode.FunctionCall -> {
                         if (current.arguments.size != 1) {
-                            return MathResult.Failure(MathError.DomainError(DomainErrorKind.INVALID_ARITY))
+                            val err = MathError.DomainError(DomainErrorKind.INVALID_ARITY)
+                            if (trace != null) recordErrorStep(trace, current, err)
+                            return MathResult.Failure(err)
                         }
                         val argNode = current.arguments[0]
 
@@ -168,6 +251,17 @@ object ScientificEvaluator {
                         // 1. ln(e) = 1
                         if (current.name == "ln" && isEulerConstantNode(argNode)) {
                             values.addLast(ExactInteger.ONE)
+                            if (trace != null) {
+                                recordValueStep(
+                                    trace = trace,
+                                    category = StepCategory.EXACT_SPECIAL,
+                                    node = current,
+                                    value = ExactInteger.ONE,
+                                    description = "Caso esatto: ln(e) = 1",
+                                    essential = true,
+                                    budget = context.budget,
+                                )
+                            }
                             continue
                         }
                         // 2. ln(e^x) = x e ln(exp(x)) = x: valuta sempre x prima di restituirlo
@@ -200,9 +294,25 @@ object ScientificEvaluator {
                                     when (exactTrig) {
                                         is MathResult.Success -> {
                                             values.addLast(exactTrig.value)
+                                            if (trace != null) {
+                                                recordValueStep(
+                                                    trace = trace,
+                                                    category = StepCategory.EXACT_SPECIAL,
+                                                    node = current,
+                                                    value = exactTrig.value,
+                                                    description = "Valore trigonometrico esatto per multiplo razionale di π",
+                                                    essential = true,
+                                                    budget = context.budget,
+                                                )
+                                            }
                                             continue
                                         }
-                                        is MathResult.Failure -> return exactTrig
+                                        is MathResult.Failure -> {
+                                            if (trace != null && exactTrig.error !is MathError.Cancelled) {
+                                                recordErrorStep(trace, current, exactTrig.error)
+                                            }
+                                            return exactTrig
+                                        }
                                     }
                                 }
                             }
@@ -272,8 +382,21 @@ object ScientificEvaluator {
                 }
 
                 when (stepResult) {
-                    is MathResult.Success -> values.addLast(stepResult.value)
-                    is MathResult.Failure -> return stepResult
+                    is MathResult.Success -> {
+                        val outVal = stepResult.value
+                        values.addLast(outVal)
+                        if (trace != null) {
+                            recordReducedStep(trace, frame, current, outVal, env, context.budget)
+                        }
+                    }
+
+                    is MathResult.Failure -> {
+                        if (trace != null && stepResult.error !is MathError.Cancelled) {
+                            trace.consumeTrigReduction()
+                            recordErrorStep(trace, current, stepResult.error)
+                        }
+                        return stepResult
+                    }
                 }
             }
         }
@@ -286,7 +409,22 @@ object ScientificEvaluator {
         env: EvaluationEnvironment = EvaluationEnvironment(),
         context: ExecutionContext = ExecutionContext(),
     ): MathResult<NumericValue> = when (val parsed = ExpressionParser.parse(input, context)) {
-        is MathResult.Failure -> parsed
+        is MathResult.Failure -> {
+            context.trace?.let { trace ->
+                if (parsed.error !is MathError.Cancelled) {
+                    trace.record(
+                        category = StepCategory.ERROR,
+                        expression = input,
+                        resultText = "Errore di sintassi",
+                        description = "Analisi sintattica interrotta",
+                        essential = true,
+                        error = parsed.error,
+                    )
+                }
+            }
+            parsed
+        }
+
         is MathResult.Success -> evaluate(parsed.value, env, context)
     }
 
@@ -295,6 +433,180 @@ object ScientificEvaluator {
         budget: ComputationBudget,
         env: EvaluationEnvironment = EvaluationEnvironment(),
     ): MathResult<NumericValue> = evaluate(input, env, ExecutionContext(budget))
+
+    /**
+     * Valuta [input] registrando il procedimento reale in un [EvaluationTrace] immutabile.
+     * La valutazione normale ([evaluate] con `trace = null`) non passa da qui e non alloca step.
+     */
+    fun evaluateWithTrace(
+        input: String,
+        env: EvaluationEnvironment = EvaluationEnvironment(),
+        budget: ComputationBudget = ComputationBudget(),
+        cancellation: CancellationToken = CancellationToken(),
+    ): TracedEvaluation {
+        val recorder = TraceRecorder(maxSteps = budget.maxTraceSteps)
+        val context = ExecutionContext(budget = budget, cancellation = cancellation, trace = recorder)
+        val result = evaluate(input, env, context)
+        return TracedEvaluation(
+            result = result,
+            trace = recorder.build(expression = input),
+        )
+    }
+
+    private fun recordReducedStep(
+        trace: TraceRecorder,
+        frame: Frame,
+        node: SyntaxNode,
+        value: NumericValue,
+        env: EvaluationEnvironment,
+        budget: ComputationBudget,
+    ) {
+        val trigInfo = trace.consumeTrigReduction()
+        when (frame.kind) {
+            FrameKind.LN_OF_EXP -> recordValueStep(
+                trace = trace,
+                category = StepCategory.IDENTITY,
+                node = node,
+                value = value,
+                description = "Identità rigorosa ln(e^x) = x (argomento verificato)",
+                essential = true,
+                budget = budget,
+            )
+
+            FrameKind.PYTHAGOREAN_TRIG -> recordValueStep(
+                trace = trace,
+                category = StepCategory.IDENTITY,
+                node = node,
+                value = value,
+                description = "Identità trigonometrica sin²(x) + cos²(x) = 1 (argomento verificato)",
+                essential = true,
+                budget = budget,
+            )
+
+            FrameKind.NORMAL -> when (node) {
+                is SyntaxNode.Unary -> recordValueStep(
+                    trace = trace,
+                    category = StepCategory.ARITHMETIC,
+                    node = node,
+                    value = value,
+                    description = if (node.op == UnaryOp.NEG) "Cambio di segno" else "Segno positivo",
+                    essential = false,
+                    budget = budget,
+                )
+
+                is SyntaxNode.Factorial -> recordValueStep(
+                    trace = trace,
+                    category = StepCategory.FACTORIAL,
+                    node = node,
+                    value = value,
+                    description = "Calcolo esatto del fattoriale",
+                    essential = true,
+                    budget = budget,
+                )
+
+                is SyntaxNode.Binary -> {
+                    val opDesc = when (node.op) {
+                        BinaryOp.ADD -> if (value.isExact) "Addizione esatta" else "Addizione decimale (operando approssimato)"
+                        BinaryOp.SUB -> if (value.isExact) "Sottrazione esatta" else "Sottrazione decimale (operando approssimato)"
+                        BinaryOp.MUL -> if (value.isExact) "Moltiplicazione esatta" else "Moltiplicazione decimale (operando approssimato)"
+                        BinaryOp.DIV -> if (value.isExact) "Divisione razionale esatta" else "Divisione decimale (operando approssimato)"
+                        BinaryOp.MOD -> if (value.isExact) "Resto euclideo esatto" else "Resto euclideo approssimato"
+                        BinaryOp.POW -> if (value.isExact) "Potenza esatta" else "Potenza approssimata"
+                    }
+                    recordValueStep(
+                        trace = trace,
+                        category = StepCategory.ARITHMETIC,
+                        node = node,
+                        value = value,
+                        description = opDesc,
+                        essential = false,
+                        budget = budget,
+                    )
+                }
+
+                is SyntaxNode.FunctionCall -> {
+                    val isExact = value.isExact
+                    val cat = if (isExact) StepCategory.EXACT_SPECIAL else StepCategory.FUNCTION
+                    val desc = when (node.name) {
+                        "sqrt" -> if (isExact) "Radice quadrata esatta" else "Radice quadrata irrazionale (Newton-Raphson)"
+                        "cbrt" -> if (isExact) "Radice cubica esatta" else "Radice cubica irrazionale (Newton-Raphson)"
+                        "sin", "cos", "tan" -> {
+                            val unitTxt = if (env.angleUnit == AngleUnit.DEGREES) "gradi" else "radianti"
+                            if (isExact) "Valore esatto di ${node.name} ($unitTxt)" else "Calcolo numerico di ${node.name} ($unitTxt)"
+                        }
+                        "asin", "acos", "atan" -> {
+                            val unitTxt = if (env.angleUnit == AngleUnit.DEGREES) "gradi" else "radianti"
+                            if (isExact) "Valore esatto di ${node.name} ($unitTxt)" else "Calcolo numerico di ${node.name} ($unitTxt)"
+                        }
+                        "ln" -> if (isExact) "Logaritmo naturale esatto" else "Logaritmo naturale approssimato"
+                        "log" -> if (isExact) "Logaritmo decimale esatto" else "Logaritmo decimale approssimato"
+                        "exp" -> if (isExact) "Esponenziale esatto" else "Esponenziale approssimato"
+                        "abs" -> if (isExact) "Valore assoluto esatto" else "Valore assoluto"
+                        else -> "Valutazione ${node.name}"
+                    }
+                    recordValueStep(
+                        trace = trace,
+                        category = cat,
+                        node = node,
+                        value = value,
+                        description = desc,
+                        essential = true,
+                        budget = budget,
+                        trigReduction = trigInfo,
+                    )
+                }
+
+                else -> Unit
+            }
+        }
+    }
+
+    private fun recordValueStep(
+        trace: TraceRecorder,
+        category: StepCategory,
+        node: SyntaxNode,
+        value: NumericValue,
+        description: String,
+        essential: Boolean,
+        budget: ComputationBudget,
+        trigReduction: io.github.otrynosys.calcolatrice.kernel.TrigReductionInfo? = null,
+    ) {
+        val formatted = when (value) {
+            is ExactNumber -> ExactResultFormatter.format(value, DisplayMode.FRAZ) ?: value.toString()
+            is ApproxDecimal -> ExactResultFormatter.format(value, DisplayMode.DEC) ?: value.toString()
+        }
+        val internalType = when (value) {
+            is ExactInteger -> "ExactInteger"
+            is ExactRational -> "ExactRational"
+            is ApproxDecimal -> "ApproxDecimal"
+        }
+        val isApprox = value is ApproxDecimal
+        trace.record(
+            category = category,
+            expression = ExpressionFormatter.format(node),
+            resultText = formatted,
+            description = description,
+            essential = essential,
+            exactness = value.provenance.exactness,
+            approxReason = value.provenance.reason,
+            internalType = internalType,
+            workingPrecision = if (isApprox) budget.decimalPrecision + INTERNAL_GUARD_DIGITS else null,
+            guardDigits = if (isApprox) INTERNAL_GUARD_DIGITS else null,
+            roundingMode = if (isApprox) "HALF_EVEN (interno)" else null,
+            trigReduction = trigReduction,
+        )
+    }
+
+    private fun recordErrorStep(trace: TraceRecorder, node: SyntaxNode, error: MathError) {
+        trace.record(
+            category = StepCategory.ERROR,
+            expression = ExpressionFormatter.format(node),
+            resultText = "Errore",
+            description = error.javaClass.simpleName,
+            essential = true,
+            error = error,
+        )
+    }
 
     private fun evalFunction(
         name: String,

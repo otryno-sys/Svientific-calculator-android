@@ -94,6 +94,12 @@ class CalculatorViewModel(
 
     fun clearHistory() = controller.clearHistory()
 
+    fun toggleProcedurePanel() = controller.toggleProcedurePanel()
+
+    fun closeProcedurePanel() = controller.closeProcedurePanel()
+
+    fun setTraceLevel(level: io.github.otrynosys.calcolatrice.kernel.TraceLevel) = controller.setTraceLevel(level)
+
     fun setMemory(value: NumericValue?) = controller.setMemory(value)
 
     override fun onCleared() {
@@ -117,6 +123,7 @@ class CalculatorViewModel(
         private const val KEY_ANGLE_UNIT = "angle_unit"
         private const val KEY_HISTORY_EXPRS = "history_exprs"
         private const val KEY_HISTORY_RESULTS = "history_results"
+        private const val KEY_TRACE_LEVEL = "trace_level"
         private const val KEY_ERROR_MSG = "error_msg"
 
         fun factory(
@@ -155,6 +162,7 @@ class CalculatorViewModel(
                 angleUnit = handle.get<String>(KEY_ANGLE_UNIT) ?: io.github.otrynosys.calcolatrice.kernel.AngleUnit.RADIANS.name,
                 historyExpressions = handle.get<ArrayList<String>>(KEY_HISTORY_EXPRS) ?: emptyList(),
                 historyResults = handle.get<ArrayList<String>>(KEY_HISTORY_RESULTS) ?: emptyList(),
+                traceLevel = handle.get<String>(KEY_TRACE_LEVEL) ?: io.github.otrynosys.calcolatrice.kernel.TraceLevel.ESSENTIAL.name,
                 errorMessage = handle.get<String>(KEY_ERROR_MSG),
             )
             return snapshot.toUiState()
@@ -175,6 +183,7 @@ class CalculatorViewModel(
             handle[KEY_ANGLE_UNIT] = snapshot.angleUnit
             handle[KEY_HISTORY_EXPRS] = ArrayList(snapshot.historyExpressions)
             handle[KEY_HISTORY_RESULTS] = ArrayList(snapshot.historyResults)
+            handle[KEY_TRACE_LEVEL] = snapshot.traceLevel
             handle[KEY_ERROR_MSG] = snapshot.errorMessage
         }
     }

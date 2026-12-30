@@ -40,6 +40,9 @@ class MainActivity : ComponentActivity() {
                     onMemorySubtract = viewModel::memorySubtract,
                     onRestoreHistory = viewModel::restoreFromHistory,
                     onClearHistory = viewModel::clearHistory,
+                    onToggleProcedurePanel = viewModel::toggleProcedurePanel,
+                    onCloseProcedurePanel = viewModel::closeProcedurePanel,
+                    onSelectTraceLevel = viewModel::setTraceLevel,
                 )
             }
         }

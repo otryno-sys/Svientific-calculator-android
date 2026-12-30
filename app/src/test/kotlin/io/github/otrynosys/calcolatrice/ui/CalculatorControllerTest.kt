@@ -438,4 +438,59 @@ class CalculatorControllerTest {
         controller.backspace()
         assertEquals("", controller.state.expression)
     }
+
+    @Test
+    fun `procedimento usa snapshot ambiente originale, cambia livello senza ricalcolo e non altera stato`() {
+        var workerRuns = 0
+        val controller = CalculatorController(
+            workerExecutor = Executor { task ->
+                workerRuns++
+                task.run()
+            },
+            uiExecutor = directExecutor,
+            onStateChanged = {},
+        )
+
+        // Calcolo in DEG con M = 2: sin(30) + M = 1/2 + 2 = 2.5 (esatto)
+        controller.toggleAngleUnit() // DEG
+        controller.setMemory(ExactInteger.of(2))
+        controller.append("sin(30)+M")
+        controller.evaluate()
+        assertEquals(1, workerRuns)
+        assertEquals("2.5", controller.state.result)
+
+        val savedResult = controller.state.result
+        val savedAns = controller.state.ans
+        val savedHistory = controller.state.history
+
+        // L'utente modifica RAD/DEG e M DOPO il calcolo: il procedimento deve usare lo snapshot originale!
+        controller.toggleAngleUnit() // torna a RAD
+        controller.setMemory(ExactInteger.of(999))
+        val modifiedMemory = controller.state.memory
+        val modifiedAngle = controller.state.angleUnit
+
+        // Apertura Proced.: esegue 1 sola volta il tracciamento on-demand, senza alterare risultato/Ans/M/cronologia.
+        controller.toggleProcedurePanel()
+        assertEquals(2, workerRuns)
+        assertTrue(controller.state.isProcedureVisible)
+        val trace = controller.state.procedureTrace
+        assertNotNull(trace)
+        assertTrue(trace!!.steps.any { it.expression == "sin(30)" && it.resultText == "1/2" })
+        assertTrue(trace.steps.any { it.expression == "M" && it.resultText == "2" })
+        assertEquals(savedResult, controller.state.result)
+        assertEquals(savedAns, controller.state.ans)
+        assertEquals(modifiedMemory, controller.state.memory)
+        assertEquals(modifiedAngle, controller.state.angleUnit)
+        assertEquals(savedHistory, controller.state.history)
+
+        // Cambio livello Essenziale -> Completo -> Tecnico: ZERO ricalcoli aggiuntivi!
+        controller.setTraceLevel(io.github.otrynosys.calcolatrice.kernel.TraceLevel.COMPLETE)
+        controller.setTraceLevel(io.github.otrynosys.calcolatrice.kernel.TraceLevel.TECHNICAL)
+        assertEquals(2, workerRuns)
+        assertEquals(io.github.otrynosys.calcolatrice.kernel.TraceLevel.TECHNICAL, controller.state.traceLevel)
+
+        // Snapshot (rotazione) conserva traceLevel selezionato.
+        val restored = controller.snapshot().toUiState()
+        assertEquals(io.github.otrynosys.calcolatrice.kernel.TraceLevel.TECHNICAL, restored.traceLevel)
+    }
 }
