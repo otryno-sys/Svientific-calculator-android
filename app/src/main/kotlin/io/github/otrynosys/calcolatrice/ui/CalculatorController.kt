@@ -11,13 +11,21 @@ import io.github.otrynosys.calcolatrice.kernel.MathError
 import io.github.otrynosys.calcolatrice.kernel.MathResult
 import io.github.otrynosys.calcolatrice.number.ApproxDecimal
 import io.github.otrynosys.calcolatrice.number.DisplayMode
+import io.github.otrynosys.calcolatrice.number.ExactInteger
 import io.github.otrynosys.calcolatrice.number.ExactNumber
 import io.github.otrynosys.calcolatrice.number.ExactResultFormatter
+import io.github.otrynosys.calcolatrice.number.NumericArithmetic
 import io.github.otrynosys.calcolatrice.number.NumericValue
 import java.math.BigDecimal
 import java.math.BigInteger
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
+
+/** Voce immutabile della cronologia dei calcoli della sessione. */
+data class CalculationHistoryEntry(
+    val expression: String,
+    val result: String,
+)
 
 data class CalculatorUiState(
     val expression: String = "",
@@ -29,6 +37,7 @@ data class CalculatorUiState(
     val displayMode: DisplayMode = DisplayMode.DEC,
     val showFullPrecision: Boolean = false,
     val angleUnit: AngleUnit = AngleUnit.RADIANS,
+    val history: List<CalculationHistoryEntry> = emptyList(),
     val errorMessage: String? = null,
     val statusMessage: String? = null,
     val isCalculating: Boolean = false,
@@ -52,10 +61,14 @@ data class CalculatorSessionSnapshot(
     val memoryDen: String? = null,
     val displayMode: String = DisplayMode.DEC.name,
     val showFullPrecision: Boolean = false,
+    val angleUnit: String = AngleUnit.RADIANS.name,
+    val historyExpressions: List<String> = emptyList(),
+    val historyResults: List<String> = emptyList(),
     val errorMessage: String? = null,
 ) {
     fun toUiState(): CalculatorUiState {
         val mode = if (displayMode == DisplayMode.FRAZ.name) DisplayMode.FRAZ else DisplayMode.DEC
+        val unit = if (angleUnit == AngleUnit.DEGREES.name) AngleUnit.DEGREES else AngleUnit.RADIANS
         val lastValue = decodeNumeric(lastResultNum, lastResultDen)
         val sigDigits = if (showFullPrecision) {
             ExactResultFormatter.EXTENDED_APPROX_SIGNIFICANT_DIGITS
@@ -67,6 +80,13 @@ data class CalculatorSessionSnapshot(
         } else {
             ""
         }
+        val historyCount = minOf(historyExpressions.size, historyResults.size)
+        val restoredHistory = List(historyCount) { idx ->
+            CalculationHistoryEntry(
+                expression = normalizeDisplayExpression(historyExpressions[idx]),
+                result = historyResults[idx],
+            )
+        }
         return CalculatorUiState(
             expression = normalizeDisplayExpression(expression),
             result = formattedResult,
@@ -76,6 +96,8 @@ data class CalculatorSessionSnapshot(
             memory = decodeNumeric(memoryNum, memoryDen),
             displayMode = mode,
             showFullPrecision = showFullPrecision,
+            angleUnit = unit,
+            history = restoredHistory,
             errorMessage = errorMessage,
             statusMessage = null,
             isCalculating = false,
@@ -100,6 +122,9 @@ data class CalculatorSessionSnapshot(
                 memoryDen = mDen,
                 displayMode = state.displayMode.name,
                 showFullPrecision = state.showFullPrecision,
+                angleUnit = state.angleUnit.name,
+                historyExpressions = state.history.map { it.expression },
+                historyResults = state.history.map { it.result },
                 errorMessage = state.errorMessage,
             )
         }
@@ -318,11 +343,15 @@ class CalculatorController(
     fun backspace() {
         cancelRunning()
         val current = state.expression
-        val next = when {
-            current.isEmpty() -> ""
-            current.endsWith(" mod ") -> current.dropLast(5)
-            current.endsWith("abs(") -> current.dropLast(4)
-            else -> current.dropLast(1)
+        val next = if (current.isEmpty()) {
+            ""
+        } else {
+            val matchedToken = BACKSPACE_TOKENS.firstOrNull { current.endsWith(it) }
+            if (matchedToken != null) {
+                current.dropLast(matchedToken.length)
+            } else {
+                current.dropLast(1)
+            }
         }
         updateState(
             state.copy(
@@ -429,6 +458,95 @@ class CalculatorController(
         }
     }
 
+    /** Alterna l'unità angolare RAD ↔ DEG senza alterare espressione, `Ans` o `M`. */
+    fun toggleAngleUnit() {
+        val nextUnit = when (state.angleUnit) {
+            AngleUnit.RADIANS -> AngleUnit.DEGREES
+            AngleUnit.DEGREES -> AngleUnit.RADIANS
+        }
+        val label = if (nextUnit == AngleUnit.RADIANS) "Radianti (RAD)" else "Gradi (DEG)"
+        updateState(state.copy(angleUnit = nextUnit, statusMessage = "Angoli: $label."))
+    }
+
+    /** Inserisce `Ans` nell'espressione corrente se è presente un risultato precedente. */
+    fun insertAns() {
+        if (state.ans == null) {
+            updateState(state.copy(statusMessage = "Nessun risultato precedente (Ans)."))
+            return
+        }
+        append("Ans")
+    }
+
+    /** Azzera la memoria `M` (`MC`). */
+    fun memoryClear() {
+        updateState(state.copy(memory = null, statusMessage = "Memoria cancellata."))
+    }
+
+    /** Richiama la memoria `M` nell'espressione corrente (`MR`). */
+    fun memoryRecall() {
+        if (state.memory == null) {
+            updateState(state.copy(statusMessage = "Memoria vuota."))
+            return
+        }
+        append("M")
+    }
+
+    /** Somma l'ultimo risultato alla memoria `M` (`M+`) con aritmetica esatta/decimale del motore. */
+    fun memoryAdd() = updateMemoryWith(subtract = false)
+
+    /** Sottrae l'ultimo risultato dalla memoria `M` (`M-`) con aritmetica esatta/decimale del motore. */
+    fun memorySubtract() = updateMemoryWith(subtract = true)
+
+    private fun updateMemoryWith(subtract: Boolean) {
+        val value = state.lastResult
+        if (value == null) {
+            updateState(state.copy(statusMessage = "Nessun risultato da memorizzare."))
+            return
+        }
+        val current = state.memory ?: ExactInteger.ZERO
+        val ctx = ExecutionContext(budget = budget)
+        val outcome = if (subtract) {
+            NumericArithmetic.subtract(current, value, ctx)
+        } else {
+            NumericArithmetic.add(current, value, ctx)
+        }
+        when (outcome) {
+            is MathResult.Success -> {
+                val msg = if (subtract) "Sottratto da M." else "Aggiunto a M."
+                updateState(state.copy(memory = outcome.value, statusMessage = msg, errorMessage = null))
+            }
+
+            is MathResult.Failure -> {
+                updateState(
+                    state.copy(
+                        isEditing = true,
+                        errorMessage = ErrorFormatter.format(outcome.error),
+                        statusMessage = null,
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Ripristina un'espressione dalla cronologia senza eseguirla automaticamente. */
+    fun restoreFromHistory(entry: CalculationHistoryEntry) {
+        cancelRunning()
+        updateState(
+            state.copy(
+                expression = normalizeDisplayExpression(entry.expression),
+                isEditing = true,
+                errorMessage = null,
+                statusMessage = "Espressione ripristinata dalla cronologia.",
+                isCalculating = false,
+            ),
+        )
+    }
+
+    /** Svuota la cronologia della sessione corrente. */
+    fun clearHistory() {
+        updateState(state.copy(history = emptyList(), statusMessage = "Cronologia svuotata."))
+    }
+
     /** Aggiorna la memoria M (preservata su rotazione e cambio DEC/FRAZ). */
     fun setMemory(value: NumericValue?) {
         updateState(state.copy(memory = value))
@@ -470,12 +588,22 @@ class CalculatorController(
                             approxSignificantDigits = approxDigitsFor(state.showFullPrecision),
                         )
                         if (formatted != null) {
+                            val newEntry = CalculationHistoryEntry(
+                                expression = normalizeDisplayExpression(expr),
+                                result = formatted,
+                            )
+                            val updatedHistory = if (state.history.firstOrNull() == newEntry) {
+                                state.history
+                            } else {
+                                (listOf(newEntry) + state.history).take(MAX_HISTORY_ENTRIES)
+                            }
                             updateState(
                                 state.copy(
                                     result = formatted,
                                     lastResult = value,
                                     isEditing = false,
                                     ans = value,
+                                    history = updatedHistory,
                                     errorMessage = null,
                                     statusMessage = null,
                                     isCalculating = false,
@@ -535,5 +663,27 @@ class CalculatorController(
     private fun updateState(newState: CalculatorUiState) {
         state = newState
         onStateChanged(newState)
+    }
+
+    companion object {
+        const val MAX_HISTORY_ENTRIES: Int = 50
+
+        /** Token di funzione/operatore eliminabili in blocco con un singolo tap di Canc (dal più lungo). */
+        private val BACKSPACE_TOKENS: List<String> = listOf(
+            " mod ",
+            "asin(",
+            "acos(",
+            "atan(",
+            "sqrt(",
+            "cbrt(",
+            "sin(",
+            "cos(",
+            "tan(",
+            "abs(",
+            "exp(",
+            "log(",
+            "ln(",
+            "Ans",
+        )
     }
 }

@@ -32,6 +32,14 @@ class MainActivity : ComponentActivity() {
                     onEvaluate = viewModel::evaluate,
                     onToggleDisplayMode = viewModel::toggleDisplayMode,
                     onTogglePrecisionMode = viewModel::togglePrecisionMode,
+                    onToggleAngleUnit = viewModel::toggleAngleUnit,
+                    onInsertAns = viewModel::insertAns,
+                    onMemoryClear = viewModel::memoryClear,
+                    onMemoryRecall = viewModel::memoryRecall,
+                    onMemoryAdd = viewModel::memoryAdd,
+                    onMemorySubtract = viewModel::memorySubtract,
+                    onRestoreHistory = viewModel::restoreFromHistory,
+                    onClearHistory = viewModel::clearHistory,
                 )
             }
         }

@@ -1,5 +1,6 @@
 package io.github.otrynosys.calcolatrice.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,11 +29,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.otrynosys.calcolatrice.kernel.AngleUnit
 import io.github.otrynosys.calcolatrice.number.DisplayMode
 
 private data class KeySpec(
@@ -56,13 +63,61 @@ fun CalculatorScreen(
     onEvaluate: () -> Unit,
     onToggleDisplayMode: () -> Unit,
     onTogglePrecisionMode: () -> Unit = {},
+    onToggleAngleUnit: () -> Unit = {},
+    onInsertAns: () -> Unit = {},
+    onMemoryClear: () -> Unit = {},
+    onMemoryRecall: () -> Unit = {},
+    onMemoryAdd: () -> Unit = {},
+    onMemorySubtract: () -> Unit = {},
+    onRestoreHistory: (CalculationHistoryEntry) -> Unit = {},
+    onClearHistory: () -> Unit = {},
 ) {
+    var isSecondary by rememberSaveable { mutableStateOf(false) }
+    var showHistory by rememberSaveable { mutableStateOf(false) }
+
     val modeLabel = when (state.displayMode) {
         DisplayMode.DEC -> "DEC"
         DisplayMode.FRAZ -> "FRAZ"
     }
+    val angleLabel = when (state.angleUnit) {
+        AngleUnit.RADIANS -> "RAD"
+        AngleUnit.DEGREES -> "DEG"
+    }
+
+    val trigRow = if (isSecondary) {
+        listOf(
+            KeySpec("asin", tonal = true, onClick = { onAppend("asin(") }),
+            KeySpec("acos", tonal = true, onClick = { onAppend("acos(") }),
+            KeySpec("atan", tonal = true, onClick = { onAppend("atan(") }),
+            KeySpec("exp", tonal = true, onClick = { onAppend("exp(") }),
+            KeySpec("cbrt", tonal = true, onClick = { onAppend("cbrt(") }),
+        )
+    } else {
+        listOf(
+            KeySpec("sin", tonal = true, onClick = { onAppend("sin(") }),
+            KeySpec("cos", tonal = true, onClick = { onAppend("cos(") }),
+            KeySpec("tan", tonal = true, onClick = { onAppend("tan(") }),
+            KeySpec("ln", tonal = true, onClick = { onAppend("ln(") }),
+            KeySpec("log", tonal = true, onClick = { onAppend("log(") }),
+        )
+    }
 
     val rows = listOf(
+        listOf(
+            KeySpec("2nd", primary = isSecondary, tonal = !isSecondary, onClick = { isSecondary = !isSecondary }),
+            KeySpec("MC", tonal = true, onClick = onMemoryClear),
+            KeySpec("MR", tonal = true, onClick = onMemoryRecall),
+            KeySpec("M+", tonal = true, onClick = onMemoryAdd),
+            KeySpec("M-", tonal = true, onClick = onMemorySubtract),
+        ),
+        trigRow,
+        listOf(
+            KeySpec("√", tonal = true, onClick = { onAppend("√(") }),
+            KeySpec("π", tonal = true, onClick = { onAppend("π") }),
+            KeySpec("e", tonal = true, onClick = { onAppend("e") }),
+            KeySpec("Ans", tonal = true, onClick = onInsertAns),
+            KeySpec(angleLabel, tonal = true, onClick = onToggleAngleUnit),
+        ),
         listOf(
             KeySpec("C", tonal = true, onClick = onClear),
             KeySpec("Canc", tonal = true, onClick = onBackspace),
@@ -109,7 +164,7 @@ fun CalculatorScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(12.dp),
+                .padding(10.dp),
         ) {
             val isLandscape = maxWidth > maxHeight
             if (isLandscape) {
@@ -117,13 +172,21 @@ fun CalculatorScreen(
                     CalculatorDisplay(
                         state = state,
                         modeLabel = modeLabel,
+                        angleLabel = angleLabel,
+                        showHistory = showHistory,
+                        onToggleHistory = { showHistory = !showHistory },
+                        onRestoreHistory = { entry ->
+                            onRestoreHistory(entry)
+                            showHistory = false
+                        },
+                        onClearHistory = onClearHistory,
                         onReplaceExpression = onReplaceExpression,
                         onPaste = onPaste,
                         onCopyExpression = onCopyExpression,
                         onCopyResult = onCopyResult,
                         onTogglePrecisionMode = onTogglePrecisionMode,
                         modifier = Modifier
-                            .weight(0.44f)
+                            .weight(0.42f)
                             .fillMaxHeight(),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -133,7 +196,7 @@ fun CalculatorScreen(
                         rows = rows,
                         fillHeight = true,
                         modifier = Modifier
-                            .weight(0.56f)
+                            .weight(0.58f)
                             .fillMaxHeight(),
                     )
                 }
@@ -145,6 +208,14 @@ fun CalculatorScreen(
                     CalculatorDisplay(
                         state = state,
                         modeLabel = modeLabel,
+                        angleLabel = angleLabel,
+                        showHistory = showHistory,
+                        onToggleHistory = { showHistory = !showHistory },
+                        onRestoreHistory = { entry ->
+                            onRestoreHistory(entry)
+                            showHistory = false
+                        },
+                        onClearHistory = onClearHistory,
                         onReplaceExpression = onReplaceExpression,
                         onPaste = onPaste,
                         onCopyExpression = onCopyExpression,
@@ -154,7 +225,7 @@ fun CalculatorScreen(
                             .fillMaxWidth()
                             .weight(1f),
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                     CalculatorKeypad(
                         rows = rows,
                         fillHeight = false,
@@ -170,6 +241,11 @@ fun CalculatorScreen(
 private fun CalculatorDisplay(
     state: CalculatorUiState,
     modeLabel: String,
+    angleLabel: String,
+    showHistory: Boolean,
+    onToggleHistory: () -> Unit,
+    onRestoreHistory: (CalculationHistoryEntry) -> Unit,
+    onClearHistory: () -> Unit,
     onReplaceExpression: (String) -> Unit,
     onPaste: () -> Unit,
     onCopyExpression: () -> Unit,
@@ -177,39 +253,50 @@ private fun CalculatorDisplay(
     onTogglePrecisionMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val actionPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+    val actionPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
     val expressionTextStyle = MaterialTheme.typography.headlineMedium.copy(
         color = MaterialTheme.colorScheme.onBackground,
         textAlign = TextAlign.End,
     )
     val precisionLabel = if (state.showFullPrecision) "34 cifre" else "10 cifre"
+    val memoryBadge = if (state.memory != null) " · M" else ""
+    val historyLabel = if (state.history.isEmpty()) "Cron." else "Cron. (${state.history.size})"
 
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "Modalità: $modeLabel",
+                    text = "$modeLabel · $angleLabel$memoryBadge",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
                 )
-                TextButton(
-                    onClick = onTogglePrecisionMode,
-                    contentPadding = actionPadding,
-                ) {
-                    Text(text = precisionLabel, maxLines = 1)
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(
+                        onClick = onTogglePrecisionMode,
+                        contentPadding = actionPadding,
+                    ) {
+                        Text(text = precisionLabel, maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = onToggleHistory,
+                        contentPadding = actionPadding,
+                    ) {
+                        Text(text = historyLabel, maxLines = 1)
+                    }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
                 TextButton(
                     onClick = onPaste,
                     contentPadding = actionPadding,
@@ -233,73 +320,136 @@ private fun CalculatorDisplay(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.Bottom,
-        ) {
-            // BasicTextField supporta il normale menu contestuale Android (Incolla, Copia, Seleziona)
-            // e consente di modificare direttamente espressioni anche lunghe.
-            BasicTextField(
-                value = normalizeDisplayExpression(state.expression),
-                onValueChange = onReplaceExpression,
-                textStyle = expressionTextStyle,
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth(),
-                decorationBox = { innerTextField ->
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.CenterEnd,
-                    ) {
-                        if (state.expression.isEmpty()) {
+        if (showHistory) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Cronologia",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.history.isNotEmpty()) {
+                        TextButton(onClick = onClearHistory, contentPadding = actionPadding) {
+                            Text(text = "Svuota", maxLines = 1)
+                        }
+                    }
+                }
+                if (state.history.isEmpty()) {
+                    Text(
+                        text = "Nessun calcolo nella cronologia.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                } else {
+                    for (entry in state.history) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onRestoreHistory(entry) }
+                                .padding(vertical = 6.dp),
+                        ) {
                             Text(
-                                text = "0",
-                                style = expressionTextStyle,
+                                text = entry.expression,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.End,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                text = "= ${entry.result}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        innerTextField()
+                        HorizontalDivider()
                     }
-                },
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            when {
-                state.isCalculating -> Text(
-                    text = "Calcolo in corso…",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.End,
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.Bottom,
+            ) {
+                // BasicTextField supporta il normale menu contestuale Android (Incolla, Copia, Seleziona)
+                // e consente di modificare direttamente espressioni anche lunghe.
+                BasicTextField(
+                    value = normalizeDisplayExpression(state.expression),
+                    onValueChange = onReplaceExpression,
+                    textStyle = expressionTextStyle,
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            if (state.expression.isEmpty()) {
+                                Text(
+                                    text = "0",
+                                    style = expressionTextStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
                 )
-                state.errorMessage != null -> Text(
-                    text = state.errorMessage,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                state.result.isNotEmpty() -> SelectionContainer {
+                Spacer(modifier = Modifier.height(6.dp))
+                when {
+                    state.isCalculating -> Text(
+                        text = "Calcolo in corso…",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    state.errorMessage != null -> Text(
+                        text = state.errorMessage,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    state.result.isNotEmpty() -> SelectionContainer {
+                        Text(
+                            text = state.result,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                if (state.statusMessage != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = state.result,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        text = state.statusMessage,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.End,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-            }
-            if (state.statusMessage != null) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = state.statusMessage,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         }
     }
@@ -313,7 +463,7 @@ private fun CalculatorKeypad(
 ) {
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         for (row in rows) {
             val rowModifier = if (fillHeight) {
@@ -323,11 +473,11 @@ private fun CalculatorKeypad(
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(44.dp)
             }
             Row(
                 modifier = rowModifier,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 for (key in row) {
                     CalculatorKey(
