@@ -689,33 +689,37 @@ object ScientificFunctions {
         }
 
         val errMc = ApproxDecimal.ERROR_MC
-        val reductionErr = BigDecimal.ONE.scaleByPowerOfTen(intDigits - piDigitsUsed)
-        val baseTrigErr = inputErrRad
-            .add(reductionErr, errMc)
-            .add(TWO.scaleByPowerOfTen(-workMc.precision), errMc)
+        val reductionErr = if (q.signum() == 0) {
+            BigDecimal.ZERO
+        } else {
+            BigDecimal.ONE.scaleByPowerOfTen(intDigits - piDigitsUsed)
+        }
+        val baseTrigErr = inputErrRad.add(reductionErr, errMc)
 
         val out: BigDecimal
         val totalErr: BigDecimal
         when (fn) {
             "sin" -> {
                 out = sinVal
-                totalErr = baseTrigErr.add(ApproxDecimal.halfUlp(out, workMc.precision), errMc)
+                totalErr = baseTrigErr.add(TWO.multiply(ApproxDecimal.halfUlp(out, workMc.precision), errMc), errMc)
             }
             "cos" -> {
                 out = cosVal
-                totalErr = baseTrigErr.add(ApproxDecimal.halfUlp(out, workMc.precision), errMc)
+                totalErr = baseTrigErr.add(TWO.multiply(ApproxDecimal.halfUlp(out, workMc.precision), errMc), errMc)
             }
             "tan" -> {
                 if (cosVal.compareTo(BigDecimal.ZERO) == 0) {
                     return MathResult.Failure(MathError.DomainError(DomainErrorKind.TRIG_OUT_OF_DOMAIN))
                 }
-                val cosMin = cosVal.abs().subtract(baseTrigErr, MathContext(8, RoundingMode.FLOOR))
+                val sinErr = baseTrigErr.add(TWO.multiply(ApproxDecimal.halfUlp(sinVal, workMc.precision), errMc), errMc)
+                val cosErr = baseTrigErr.add(TWO.multiply(ApproxDecimal.halfUlp(cosVal, workMc.precision), errMc), errMc)
+                val cosMin = cosVal.abs().subtract(cosErr, MathContext(8, RoundingMode.FLOOR))
                 if (cosMin.signum() <= 0) {
                     context.noteRequiredWorkingPrecision(workMc.precision + 64)
                     return MathResult.Failure(MathError.NumericalError(NumericalErrorKind.PRECISION_LIMIT))
                 }
                 out = sinVal.divide(cosVal, workMc)
-                val numErr = baseTrigErr.add(out.abs().multiply(baseTrigErr, errMc), errMc)
+                val numErr = sinErr.add(out.abs().multiply(cosErr, errMc), errMc)
                 totalErr = numErr.divide(cosMin, errMc).add(ApproxDecimal.halfUlp(out, workMc.precision), errMc)
             }
             else -> error("Funzione non prevista: $fn")
